@@ -1,0 +1,25 @@
+[Unit]
+Description=OSAI public chat assistant
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/osaidbot
+EnvironmentFile=/etc/osaidbot.env
+ExecStart=/usr/bin/node main.mjs
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=256M
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,53 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {answer,responder} from './answer.mjs';
+import {mattermost,rocket} from './chat.mjs';
+
+test('respond once, only to a full mention in a public channel, with same-thread context',async()=>{
+  const answers=[],posts=[];
+  const onPost=responder(async (...args)=>{answers.push(args);return 'answer'});
+  const msg={id:'1',user:'asker',room:'open',text:'Hi @OSAIDBOT, why?',root:'root',time:4};
+  const site={name:'chat',me:'me',isPublic:async id=>id==='open',
+    thread:async()=>[msg,{...msg,id:'root',time:1,text:'claim'}, {...msg,id:'2',time:2,user:'me',text:'prior'},
+      {...msg,id:'3',time:3,room:'other'}, {...msg,id:'4',time:5}],
+    post:async (...args)=>posts.push(args)};
+  for(const text of ['person@osaidbot.com','@osaidbot-2','@osaidbot2','question']) await onPost(site,{...msg,text});
+  await onPost(site,{...msg,user:'me'});
+  await onPost(site,{...msg,user:'other',room:'private',id:'secret'});
+  await Promise.all([onPost(site,msg),onPost(site,msg)]);
+  assert.deepEqual(answers,[['Hi , why?',[{speaker:'participant',text:'claim'},{speaker:'bot',text:'prior'}]]]);
+  assert.deepEqual(posts,[[msg,'answer']]);
+});
+
+test('both stream formats preserve thread roots and post to the same room',async t=>{
+  const sent=[];
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    const data=JSON.parse(opts.body||'{}');
+    if(url.endsWith('/login')) return Response.json({data:{authToken:'fixture',userId:'me'}});
+    if(url.includes('channels.list.joined')) return Response.json({channels:[{t:'c',_id:'open'}]});
+    if(url.endsWith('users/me')) return Response.json({username:'osaidbot',id:'me'});
+    sent.push(data);
+    return Response.json({});
+  });
+  const reply=(site,m)=>site.post(m,'yes');
+  const mm=mattermost('fixture'), rc=rocket('fixture');
+  const event=(site,e)=>site.event(e,()=>{},reply,()=>{});
+  await event(mm,{seq_reply:1,status:'OK'});
+  const post=JSON.stringify({id:'msg',root_id:'root',channel_id:'open'});
+  for(const channel_type of ['D','P','O']) await event(mm,{event:'posted',data:{post,channel_type}});
+  await event(rc,{msg:'connected'});
+  await event(rc,{msg:'result',id:'auth',result:{id:'me'}});
+  for(const rid of ['private','open']) await event(rc,{msg:'changed',collection:'stream-room-messages',
+    fields:{args:[{rid,_id:'msg',tmid:'root'}]}});
+  assert.deepEqual(sent,[{channel_id:'open',root_id:'root',message:'yes'},{message:{rid:'open',tmid:'root',msg:'yes'}}]);
+});
+
+test('Flash request uses the published prompt, overrides unavailable tools and neutralizes pings',async t=>{
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    const data=JSON.parse(opts.body);
+    assert.equal(data.model,'deepseek-flash');
+    assert.match(data.messages[0].content,/You are @grok.*You are @osaidbot/s);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'@all @channel'}}]});
+  });
+  assert.doesNotMatch(await answer('question',[],'fixture'),/@\w/);
+});
