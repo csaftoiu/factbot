@@ -48,9 +48,12 @@ test('both chat adapters preserve thread roots and post to the same room',async 
 test('Flash request uses the published prompt, overrides unavailable tools and neutralizes pings',async t=>{
   t.mock.method(globalThis,'fetch',async(url,opts)=>{
     const data=JSON.parse(opts.body);
-    assert.equal(data.model,'deepseek-flash');
+    if (url.endsWith('/pick')) return Response.json({account_id:'fixture',env:{OPENROUTER_API_KEY:'fixture'}});
+    if (url.endsWith('/used')) return Response.json({});
+    assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
+    assert.equal(data.model,'deepseek/deepseek-v4.1-flash');
     assert.match(data.messages[0].content,/You are @grok.*You are @osaidbot/s);
     return Response.json({choices:[{finish_reason:'stop',message:{content:'@all @channel'}}]});
   });
-  assert.doesNotMatch(await answer('question',[],'fixture'),/@\w/);
+  assert.doesNotMatch(await answer('question',[]),/@\w/);
 });

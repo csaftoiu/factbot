@@ -8,6 +8,7 @@ Type=simple
 DynamicUser=yes
 WorkingDirectory=/opt/osaidbot
 EnvironmentFile=/etc/osaidbot.env
+EnvironmentFile=/etc/osaidbot-router.env
 ExecStart=/usr/bin/node main.mjs
 Restart=always
 RestartSec=5

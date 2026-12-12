@@ -1,8 +1,8 @@
 import {responder,answer} from './answer.mjs';
 import {mattermost,rocket} from './chat.mjs';
-const {MM_TOKEN,ROCKET_PASSWORD,DEEPSEEK_API_KEY}=process.env;
-if (!MM_TOKEN || !ROCKET_PASSWORD || !DEEPSEEK_API_KEY) throw new Error('Missing credentials');
-const respond=responder((q,t)=>answer(q,t,DEEPSEEK_API_KEY));
+const {MM_TOKEN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
+if (!MM_TOKEN || !ROCKET_PASSWORD || !AGENT_ROUTER_HOME || !AGENT_ROUTER_HOME_KEY) throw new Error('Missing credentials');
+const respond=responder(answer);
 
 function connect(site) {
   const socket=new WebSocket(site.url);
