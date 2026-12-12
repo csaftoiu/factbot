@@ -4,7 +4,7 @@ Standalone Node 24+ public channel assistant for Mattermost and Rocket.Chat. No 
 
 ## Data and limits
 
-Only public channels joined by the assistant are supported. Add the account to a channel and restart the service to subscribe. Rocket.Chat subscribes to up to 100 joined public channels. The bot watches new messages over local WebSockets. Messages during outages are not replayed. Edits are ignored.
+Only public channels joined by the assistant are supported. Add the account to a channel and restart the service to subscribe. Rocket.Chat subscribes to up to 100 joined public channels. Mattermost delivers events by WebSocket. Rocket.Chat has a ten-request/minute limit, so the bot checks one room every seven seconds in rotation for up to 50 mentions. Messages during outages are not replayed. Edits are ignored.
 
 DeepSeek receives the question (up to 6,000 characters), the thread root and up to five recent replies (1,200 characters each). Text only. No account IDs, attachments, direct messages or private groups are sent. A message may itself contain personal information. The service does not store transcripts. Provider processing is separate. Responses use deepseek-flash and the model's own limits apply. Four simultaneous requests, 30 per minute overall, and one per sender per five seconds. Excess mentions are skipped to bound API usage.
 

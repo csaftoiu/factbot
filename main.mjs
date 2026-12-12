@@ -30,4 +30,22 @@ function connect(site) {
   };
 }
 connect(mattermost(MM_TOKEN));
-connect(rocket(ROCKET_PASSWORD));
+async function watchMentions(site) {
+  let loggedIn=false;
+  for (;;) {
+    try {
+      if (!loggedIn) {
+        await site.login();
+        loggedIn=true;
+        console.log(site.name,'connected');
+      }
+      await site.poll(respond);
+    } catch (err) {
+      if (err.message==='HTTP 401') loggedIn=false;
+      console.error(site.name, /^HTTP \d+$/.test(err.message)?err.message:err.name);
+    }
+    // This server allows ten requests per minute per endpoint.
+    await new Promise(resolve=>setTimeout(resolve,7000));
+  }
+}
+watchMentions(rocket(ROCKET_PASSWORD));

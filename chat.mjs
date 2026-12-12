@@ -44,37 +44,28 @@ export function mattermost(token) {
 export function rocket(password) {
   const headers={}, api=client(8874,'/api/v1/',headers);
   const parse = p=>({id:p._id,room:p.rid,root:p.tmid,user:p.u?._id,time:new Date(p.ts?.$date??p.ts).getTime(),text:p.msg});
-  const rooms = new Set();
-  let token;
+  let rooms=[], cursor=0;
+  const started=Date.now(), since=new Map();
   return {
-    name:'rocket', url:'ws://127.0.0.1:8874/websocket',
-    open(send) { rooms.clear(); send({msg:'connect',version:'1',support:['1']}); },
-    async event(e,send,onPost,ready) {
-      if (e.msg==='ping') send({msg:'pong',id:e.id});
-      if (e.msg==='connected') {
-        if (!token) {
-          const {data}=await api('login',{user:'osaidbot',password});
-          token=data.authToken;
-          this.me=data.userId;
-          headers['X-User-Id']=this.me;
-          headers['X-Auth-Token']=token;
-        }
-        send({msg:'method',method:'login',id:'auth',params:[{resume:token}]});
-      }
-      if (e.msg==='result' && e.id==='auth') {
-        if (e.error || e.result.id!==this.me) { token=null; throw new Error('login'); }
-        const {channels}=await api('channels.list.joined?count=100');
-        for (const room of channels) if (!room.archived && room.t==='c') {
-          rooms.add(room._id);
-          send({msg:'sub',id:room._id,name:'stream-room-messages',params:[room._id,false]});
-        }
-        if (!rooms.size) throw new Error('rooms');
-      }
-      if (e.msg==='nosub') throw new Error('subscription');
-      if (e.msg==='ready' && e.subs.some(id=>rooms.has(id))) ready();
-      if (e.msg==='changed' && e.collection==='stream-room-messages') {
-        const p=e.fields.args[0];
-        if (rooms.has(p.rid) && !p.t && !p.editedAt && !p.bot) await onPost(this,parse(p));
+    name:'rocket',
+    async login() {
+      const {data}=await api('login',{user:'osaidbot',password});
+      this.me=data.userId;
+      headers['X-User-Id']=this.me;
+      headers['X-Auth-Token']=data.authToken;
+      const {channels}=await api('channels.list.joined?count=100');
+      rooms=channels.filter(r=>r.t==='c' && !r.archived).map(r=>r._id);
+      if (!rooms.length) throw new Error('no public rooms');
+    },
+    async poll(onPost) {
+      const id=rooms[cursor++ % rooms.length];
+      const {messages}=await api('chat.getMentionedMessages?count=50&roomId='+encodeURIComponent(id));
+      const after=since.get(id)??started;
+      for(const p of messages.reverse()) {
+        const m=parse(p);
+        if(m.room!==id || m.time<=after || p.t || p.editedAt || p.bot) continue;
+        since.set(id,Math.max(since.get(id)??started,m.time));
+        onPost(this,m).catch(err=>console.error(this.name,'reply failed',err.name));
       }
     },
     async isPublic(id) {

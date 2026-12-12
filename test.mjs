@@ -19,13 +19,17 @@ test('respond once, only to a full mention in a public channel, with same-thread
   assert.deepEqual(posts,[[msg,'answer']]);
 });
 
-test('both stream formats preserve thread roots and post to the same room',async t=>{
-  const sent=[];
+test('both chat adapters preserve thread roots and post to the same room',async t=>{
+  const sent=[], timestamp=new Date(Date.now()+1000);
   t.mock.method(globalThis,'fetch',async(url,opts)=>{
     const data=JSON.parse(opts.body||'{}');
     if(url.endsWith('/login')) return Response.json({data:{authToken:'fixture',userId:'me'}});
     if(url.includes('channels.list.joined')) return Response.json({channels:[{t:'c',_id:'open'}]});
     if(url.endsWith('users/me')) return Response.json({username:'osaidbot',id:'me'});
+    if(url.includes('chat.getMentionedMessages')) return Response.json({messages:[
+      {rid:'open',_id:'msg',tmid:'root',ts:timestamp},
+      {rid:'open',_id:'old',ts:new Date(0)}
+    ]});
     sent.push(data);
     return Response.json({});
   });
@@ -35,10 +39,9 @@ test('both stream formats preserve thread roots and post to the same room',async
   await event(mm,{seq_reply:1,status:'OK'});
   const post=JSON.stringify({id:'msg',root_id:'root',channel_id:'open'});
   for(const channel_type of ['D','P','O']) await event(mm,{event:'posted',data:{post,channel_type}});
-  await event(rc,{msg:'connected'});
-  await event(rc,{msg:'result',id:'auth',result:{id:'me'}});
-  for(const rid of ['private','open']) await event(rc,{msg:'changed',collection:'stream-room-messages',
-    fields:{args:[{rid,_id:'msg',tmid:'root'}]}});
+  await rc.login();
+  await rc.poll(async (...args)=>reply(...args));
+  await rc.poll(async (...args)=>reply(...args));
   assert.deepEqual(sent,[{channel_id:'open',root_id:'root',message:'yes'},{message:{rid:'open',tmid:'root',msg:'yes'}}]);
 });
 
