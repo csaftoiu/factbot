@@ -29,7 +29,7 @@ function connect(site) {
     setTimeout(()=>connect(site),5000);
   };
 }
-connect(mattermost(MM_TOKEN));
+connect(mattermost(MM_TOKEN,process.env.MM_ORIGIN));
 async function watchMentions(site) {
   let loggedIn=false;
   for (;;) {

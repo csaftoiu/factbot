@@ -1,6 +1,6 @@
-function client(port, prefix, headers) {
+function client(origin, prefix, headers) {
   return async (path, body) => {
-    const res = await fetch('http://127.0.0.1:'+port+prefix+path, {
+    const res = await fetch(origin+prefix+path, {
       method: body?'POST':'GET', redirect:'error', signal:AbortSignal.timeout(10000),
       headers:{...headers,'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
       body:body && JSON.stringify(body)
@@ -10,17 +10,18 @@ function client(port, prefix, headers) {
   };
 }
 
-export function mattermost(token) {
-  const api = client(8872,'/api/v4/',{Authorization:'Bearer '+token});
+export function mattermost(token, origin='http://127.0.0.1:8872') {
+  if (!['http://127.0.0.1:8872','https://mm.osaid.io'].includes(origin)) throw new Error('Invalid Mattermost origin');
+  const api = client(origin,'/api/v4/',{Authorization:'Bearer '+token});
   const parse = p=>({id:p.id,room:p.channel_id,root:p.root_id,user:p.user_id,time:p.create_at,text:p.message});
   return {
-    name:'mattermost', url:'ws://127.0.0.1:8872/api/v4/websocket',
+    name:'mattermost', url:origin.replace(/^http/,'ws')+'/api/v4/websocket',
     open(send) { send({seq:1,action:'authentication_challenge',data:{token}}); },
     async event(e,send,onPost,ready) {
       if (e.seq_reply===1) {
         if (e.status!=='OK') throw new Error('login');
         const user = await api('users/me');
-        if (user.username!=='osaidbot') throw new Error('identity');
+        if (user.username!=='osaidbot' || !user.is_bot || user.delete_at || user.roles!=='system_user') throw new Error('identity');
         this.me=user.id;
         ready();
       }
@@ -42,7 +43,7 @@ export function mattermost(token) {
 }
 
 export function rocket(password) {
-  const headers={}, api=client(8874,'/api/v1/',headers);
+  const headers={}, api=client('http://127.0.0.1:8874','/api/v1/',headers);
   const parse = p=>({id:p._id,room:p.rid,root:p.tmid,user:p.u?._id,time:new Date(p.ts?.$date??p.ts).getTime(),text:p.msg});
   let rooms=[], cursor=0;
   const started=Date.now(), since=new Map();

@@ -25,7 +25,11 @@ test('both chat adapters preserve thread roots and post to the same room',async 
     const data=JSON.parse(opts.body||'{}');
     if(url.endsWith('/login')) return Response.json({data:{authToken:'fixture',userId:'me'}});
     if(url.includes('channels.list.joined')) return Response.json({channels:[{t:'c',_id:'open'}]});
-    if(url.endsWith('users/me')) return Response.json({username:'osaidbot',id:'me'});
+    if(url.endsWith('users/me')) {
+      assert.equal(url,'https://mm.osaid.io/api/v4/users/me');
+      assert.equal(opts.redirect,'error');
+      return Response.json({username:'osaidbot',id:'me',is_bot:true,roles:'system_user'});
+    }
     if(url.includes('chat.getMentionedMessages')) return Response.json({messages:[
       {rid:'open',_id:'msg',tmid:'root',ts:timestamp},
       {rid:'open',_id:'old',ts:new Date(0)}
@@ -34,7 +38,10 @@ test('both chat adapters preserve thread roots and post to the same room',async 
     return Response.json({});
   });
   const reply=(site,m)=>site.post(m,'yes');
-  const mm=mattermost('fixture'), rc=rocket('fixture');
+  const mm=mattermost('fixture','https://mm.osaid.io'), rc=rocket('fixture');
+  assert.equal(mm.url,'wss://mm.osaid.io/api/v4/websocket');
+  assert.equal(mattermost('fixture').url,'ws://127.0.0.1:8872/api/v4/websocket');
+  assert.throws(()=>mattermost('fixture','http://mm.osaid.io'));
   const event=(site,e)=>site.event(e,()=>{},reply,()=>{});
   await event(mm,{seq_reply:1,status:'OK'});
   const post=JSON.stringify({id:'msg',root_id:'root',channel_id:'open'});
