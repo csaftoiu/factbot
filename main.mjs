@@ -1,7 +1,11 @@
 import {responder,answer} from './answer.mjs';
 import {mattermost,rocket} from './chat.mjs';
 const {MM_TOKEN,MM_BOT_ID,MM_ORIGIN,ROCKET_ORIGIN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
-if (!MM_TOKEN || !(ROCKET_ORIGIN ? MM_BOT_ID && MM_ORIGIN==='https://mm.osaid.io' && ROCKET_ORIGIN==='https://chat.osaid.io' : ROCKET_PASSWORD) || !AGENT_ROUTER_HOME || !AGENT_ROUTER_HOME_KEY) throw new Error('Missing credentials');
+if (!MM_TOKEN || !AGENT_ROUTER_HOME || !AGENT_ROUTER_HOME_KEY) throw new Error('Missing credentials');
+if (ROCKET_ORIGIN!==undefined) {
+  if (ROCKET_ORIGIN!=='https://chat.osaid.io' || MM_ORIGIN!=='https://mm.osaid.io' || !MM_BOT_ID)
+    throw new Error('Invalid shared login configuration');
+} else if (!ROCKET_PASSWORD) throw new Error('Missing local Rocket credential');
 const respond=responder(answer);
 
 function connect(site) {

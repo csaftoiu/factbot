@@ -72,7 +72,10 @@ test('hosted Rocket binds provider, cookie and token to exact hops and renews on
     redirect_uri:chat+'/_oauth/osai',code_challenge_method:'S256',code_challenge:challenge});
   const redirect=(location,cookie)=>new Response(null,{status:302,headers:{location,
     ...(cookie?{'Set-Cookie':cookie+'; Path=/; Secure; HttpOnly'}:{})}});
-  let malicious=true;
+  let malicious=true, revoked=false, checks=0;
+  const sent=[], mentions=[];
+  let stamp=Date.now()+1000;
+  const message=(_id,user,msg,tmid)=>({_id,u:{_id:user},msg,tmid,rid:'open',ts:new Date(stamp++)});
   const site=rocket(undefined,chat,'fixture',id);
   t.mock.method(globalThis,'fetch',async(url,{headers,body,redirect:mode})=>{
     if(url.startsWith(mm+'/')){
@@ -107,12 +110,39 @@ test('hosted Rocket binds provider, cookie and token to exact hops and renews on
     assert.equal(headers['X-Auth-Token'],'temporary');
     if(url.endsWith('/me'))return Response.json({_id:'rocket',username:'osaidbot',name:'OSAID Bot',roles:['user']});
     if(url.includes('channels.list.joined'))return Response.json({channels:[{t:'c',_id:'open'}]});
-    return new Response(null,{status:401});
+    assert.equal(mode,'error');
+    assert.equal(headers['X-User-Id'],'rocket');
+    if(revoked)return new Response(null,{status:401});
+    if(url.endsWith('/chat.getMentionedMessages?count=50&roomId=open'))return Response.json({messages:[...mentions]});
+    if(url.endsWith('/channels.info?roomId=open')){
+      checks++;
+      return Response.json({channel:{t:'c',_id:'open'}});
+    }
+    if(url.endsWith('/chat.getMessage?msgId=root'))return Response.json({message:mentions[0]});
+    if(url.endsWith('/chat.getThreadMessages?count=8&tmid=root'))return Response.json({messages:[sent[0]]});
+    assert.equal(url,chat+'/api/v1/chat.sendMessage');
+    const {rid,tmid,msg}=JSON.parse(body).message;
+    assert.equal(rid,'open');
+    assert.equal(tmid,'root');
+    sent.push(message('answer'+sent.length,'rocket',msg,tmid));
+    return Response.json({success:true});
   });
   await assert.rejects(site.login(),/redirect target/);
   malicious=false;
   await site.login();
   assert(!site.needsLogin());
+  const reply=responder(async (question,thread)=>thread.length ? thread.at(-1).speaker+' said '+thread.at(-1).text : '143');
+  async function mention(post){
+    mentions.push(post);
+    let pending;
+    await site.poll((s,m)=>pending=reply(s,m));
+    await pending;
+  }
+  await mention(message('root','one','@osaidbot 13 times 11?'));
+  await mention(message('follow','two','@osaidbot repeat the answer','root'));
+  assert.deepEqual(sent.map(p=>p.msg),['143','bot said 143']);
+  assert.equal(checks,4);
+  revoked=true;
   await assert.rejects(site.poll(()=>{}),/HTTP 401/);
   assert(site.needsLogin());
 });
