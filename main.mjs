@@ -1,7 +1,7 @@
 import {responder,answer} from './answer.mjs';
 import {mattermost,rocket} from './chat.mjs';
-const {MM_TOKEN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
-if (!MM_TOKEN || !ROCKET_PASSWORD || !AGENT_ROUTER_HOME || !AGENT_ROUTER_HOME_KEY) throw new Error('Missing credentials');
+const {MM_TOKEN,MM_BOT_ID,MM_ORIGIN,ROCKET_ORIGIN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
+if (!MM_TOKEN || !(ROCKET_ORIGIN ? MM_BOT_ID && MM_ORIGIN==='https://mm.osaid.io' && ROCKET_ORIGIN==='https://chat.osaid.io' : ROCKET_PASSWORD) || !AGENT_ROUTER_HOME || !AGENT_ROUTER_HOME_KEY) throw new Error('Missing credentials');
 const respond=responder(answer);
 
 function connect(site) {
@@ -29,23 +29,26 @@ function connect(site) {
     setTimeout(()=>connect(site),5000);
   };
 }
-connect(mattermost(MM_TOKEN,process.env.MM_ORIGIN));
+connect(mattermost(MM_TOKEN,MM_ORIGIN));
 async function watchMentions(site) {
-  let loggedIn=false;
+  let backoff=65000;
   for (;;) {
+    let delay=7000; // ten requests/minute per endpoint
     try {
-      if (!loggedIn) {
+      if (site.needsLogin()) {
         await site.login();
-        loggedIn=true;
         console.log(site.name,'connected');
       }
       await site.poll(respond);
+      backoff=65000;
     } catch (err) {
-      if (err.message==='HTTP 401') loggedIn=false;
       console.error(site.name, /^HTTP \d+$/.test(err.message)?err.message:err.name);
+      if (site.needsLogin()) {
+        delay=backoff;
+        backoff=Math.min(backoff*2,900000);
+      }
     }
-    // This server allows ten requests per minute per endpoint.
-    await new Promise(resolve=>setTimeout(resolve,7000));
+    await new Promise(resolve=>setTimeout(resolve,delay));
   }
 }
-watchMentions(rocket(ROCKET_PASSWORD));
+watchMentions(rocket(ROCKET_PASSWORD,ROCKET_ORIGIN,MM_TOKEN,MM_BOT_ID));

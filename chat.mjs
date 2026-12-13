@@ -1,8 +1,10 @@
+import {oauth,agent} from './oauth.mjs';
+
 function client(origin, prefix, headers) {
   return async (path, body) => {
     const res = await fetch(origin+prefix+path, {
       method: body?'POST':'GET', redirect:'error', signal:AbortSignal.timeout(10000),
-      headers:{...headers,'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
+      headers:{...headers,'User-Agent':agent,'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
       body:body && JSON.stringify(body)
     });
     if (!res.ok) throw new Error('HTTP '+res.status);
@@ -42,21 +44,44 @@ export function mattermost(token, origin='http://127.0.0.1:8872') {
   };
 }
 
-export function rocket(password) {
-  const headers={}, api=client('http://127.0.0.1:8874','/api/v1/',headers);
+export function rocket(password,origin='http://127.0.0.1:8874',token,botId) {
+  const hosted=origin==='https://chat.osaid.io';
+  if (!hosted && origin!=='http://127.0.0.1:8874') throw new Error('Invalid Rocket origin');
+  const headers={}, call=client(origin,'/api/v1/',headers);
+  let renewAt=0;
+  async function api(path,body) {
+    try { return await call(path,body); }
+    catch (err) {
+      if (err.message==='HTTP 401') renewAt=0;
+      throw err;
+    }
+  }
   const parse = p=>({id:p._id,room:p.rid,root:p.tmid,user:p.u?._id,time:new Date(p.ts?.$date??p.ts).getTime(),text:p.msg});
   let rooms=[], cursor=0;
   const started=Date.now(), since=new Map();
   return {
     name:'rocket',
+    needsLogin() { return Date.now()>=renewAt; },
     async login() {
-      const {data}=await api('login',{user:'osaidbot',password});
-      this.me=data.userId;
-      headers['X-User-Id']=this.me;
-      headers['X-Auth-Token']=data.authToken;
+      renewAt=0;
+      if (hosted) {
+        const credentials=await oauth(token,botId);
+        const me=await client(origin,'/api/v1/',credentials)('me');
+        if (me._id!==credentials['X-User-Id'] || me.username!=='osaidbot' || me.name!=='OSAID Bot' ||
+            me.active===false || me.roles?.length!==1 || me.roles[0]!=='user' ||
+            (this.me && this.me!==me._id)) throw new Error('Rocket identity');
+        Object.assign(headers,credentials);
+        this.me=me._id;
+      } else {
+        const {data}=await api('login',{user:'osaidbot',password});
+        this.me=data.userId;
+        headers['X-User-Id']=this.me;
+        headers['X-Auth-Token']=data.authToken;
+      }
       const {channels}=await api('channels.list.joined?count=100');
       rooms=channels.filter(r=>r.t==='c' && !r.archived).map(r=>r._id);
       if (!rooms.length) throw new Error('no public rooms');
+      renewAt=hosted ? Date.now()+20*3600000 : Infinity;
     },
     async poll(onPost) {
       const id=rooms[cursor++ % rooms.length];

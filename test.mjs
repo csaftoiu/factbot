@@ -64,3 +64,55 @@ test('Flash request uses the published prompt, overrides unavailable tools and n
   });
   assert.doesNotMatch(await answer('question',[]),/@\w/);
 });
+
+test('hosted Rocket binds provider, cookie and token to exact hops and renews on 401',async t=>{
+  const chat='https://chat.osaid.io', mm='https://mm.osaid.io', id='m'.repeat(26);
+  const challenge='a'.repeat(43), code='b'.repeat(64);
+  const params=new URLSearchParams({response_type:'code',client_id:'client',state:'trip',
+    redirect_uri:chat+'/_oauth/osai',code_challenge_method:'S256',code_challenge:challenge});
+  const redirect=(location,cookie)=>new Response(null,{status:302,headers:{location,
+    ...(cookie?{'Set-Cookie':cookie+'; Path=/; Secure; HttpOnly'}:{})}});
+  let malicious=true;
+  const site=rocket(undefined,chat,'fixture',id);
+  t.mock.method(globalThis,'fetch',async(url,{headers,body,redirect:mode})=>{
+    if(url.startsWith(mm+'/')){
+      assert.equal(headers.Authorization,'Bearer fixture');
+      assert(!headers.Cookie);
+    }else{
+      assert(url.startsWith(chat+'/'));
+      assert(!headers.Authorization);
+    }
+    if(url===mm+'/api/v4/users/me')return Response.json({id,is_bot:true,delete_at:0,roles:'system_user',
+      username:'osaidbot',first_name:'OSAID Bot',nickname:'OSAID Bot'});
+    if(url===chat+'/oauth/osai')return redirect(chat+'/auth/osai/authorize?'+params,'oauth=session');
+    if(url.startsWith(chat+'/auth/osai/authorize?')){
+      assert.equal(headers.Cookie,'oauth=session');
+      return redirect((malicious?mm+'.invalid':mm)+'/oauth/authorize?'+params+'&prompt=none','__Host-osai_pending=trip');
+    }
+    if(url.startsWith(mm+'/oauth/authorize?')){
+      assert.equal(mode,'manual');
+      return redirect(chat+'/_oauth/osai?code=once&state=trip');
+    }
+    if(url===chat+'/_oauth/osai?code=once&state=trip'){
+      assert.equal(headers.Cookie,'oauth=session');
+      return redirect(chat+'/home?loginCode='+code);
+    }
+    if(url===chat+'/api/v1/loginCode.redeem'){
+      assert.equal(headers.Cookie,'__Host-osai_pending=trip');
+      assert.deepEqual(JSON.parse(body),{code});
+      return Response.json({userId:'rocket',loginToken:'temporary'},
+        {headers:{'Set-Cookie':'__Host-osai_gate=gate; Secure; HttpOnly; Path=/'}});
+    }
+    assert.equal(headers.Cookie,'__Host-osai_gate=gate');
+    assert.equal(headers['X-Auth-Token'],'temporary');
+    if(url.endsWith('/me'))return Response.json({_id:'rocket',username:'osaidbot',name:'OSAID Bot',roles:['user']});
+    if(url.includes('channels.list.joined'))return Response.json({channels:[{t:'c',_id:'open'}]});
+    return new Response(null,{status:401});
+  });
+  await assert.rejects(site.login(),/redirect target/);
+  malicious=false;
+  await site.login();
+  assert(!site.needsLogin());
+  await assert.rejects(site.poll(()=>{}),/HTTP 401/);
+  assert(site.needsLogin());
+});
