@@ -87,7 +87,11 @@ function mmAdapter(origin,headers,scope) {
       const {posts}=await api('posts/'+m.root+'/thread');
       return Object.values(posts).filter(p=>!p.delete_at && !p.type).map(parse);
     },
-    post(m,message) { return api('posts',{channel_id:m.room,root_id:m.root||m.id,message}); }
+    post(m,message) {
+      // Factbot follows the mention's location. OSAID Bot always threads.
+      const root_id=m.root || (scope ? undefined : m.id);
+      return api('posts',{channel_id:m.room,root_id,message});
+    }
   };
 }
 

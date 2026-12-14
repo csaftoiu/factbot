@@ -200,8 +200,11 @@ test('factbot uses only explicit public Web mentions and rebuilds both histories
   await send({...ping,user_id:id});
   assert.equal(reads,0);
   await send(ping);
-  await send(post('next','@factbot next?',{user_id:'another'}));
+  await send(post('next','@factbot next?',{user_id:'another',root_id:''}));
   assert.deepEqual(questions.map(([q,thread,channel,handle])=>[q,thread.map(p=>[p.speaker,p.text]),channel.map(p=>p.text),handle]),
     [['why?',[['asker','original'],['bot','answer']],['channel 1'],'factbot'],['next?',[],['channel 2'],'factbot']]);
-  assert.deepEqual(sent.map(p=>p.root_id),['root','next']);
+  assert.deepEqual(sent,[
+    {channel_id:room,root_id:'root',message:'yes'},
+    {channel_id:room,message:'yes'}
+  ]);
 });
