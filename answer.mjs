@@ -94,33 +94,35 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   }
 }
 
-// Build a fresh, bounded view for each explicit mention. No transcript or
-// conversation identifier is retained between model calls.
-async function background(site,msg) {
-  const [history,replies]=await Promise.all([site.recent(msg),msg.root?site.thread(msg):[]]);
-  const speakers=new Map([[site.me,'bot'],[msg.user,'asker']]);
-  const earlier=posts=>posts.filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && p.text)
-    .sort((a,b)=>a.time-b.time);
+export function historyFormatter(bot, asker) {
+  const speakers=new Map([[bot,'bot'],[asker,'asker']]);
   function format(p) {
     if (!speakers.has(p.user)) speakers.set(p.user,'person '+(speakers.size-1));
     return {speaker:speakers.get(p.user),time:new Date(p.time).toISOString(),text:p.text.slice(0,1200)};
   }
-  const thread=earlier(replies).filter(p=>p.id===msg.root || p.root===msg.root);
-  const channel=earlier(history).filter(p=>!p.root && p.id!==msg.root);
-  // Preserve the root even when long messages fill the thread budget.
-  function latest(posts,limit) {
-    const result=[];
-    for (const p of posts.reverse()) {
+  return (posts,count,limit,root) => {
+    const first=root?.text ? [format(root)] : [];
+    const history=[];
+    for (const p of posts.filter(p=>p!==root).slice(-count).reverse()) {
       const row=format(p);
       if (row.text.length>limit) break;
-      result.push(row);
+      history.push(row);
       limit-=row.text.length;
     }
-    return result.reverse();
-  }
+    return [...first,...history.reverse()];
+  };
+}
+
+// Build a fresh, bounded view for each explicit mention.
+async function background(site,msg) {
+  const [history,replies]=await Promise.all([site.recent(msg),msg.root?site.thread(msg):[]]);
+  const format=historyFormatter(site.me,msg.user);
+  const earlier=posts=>posts.filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && p.text)
+    .sort((a,b)=>a.time-b.time);
+  const thread=earlier(replies).filter(p=>p.id===msg.root || p.root===msg.root);
+  const channel=earlier(history).filter(p=>!p.root && p.id!==msg.root);
   const root=thread.find(p=>p.id===msg.root);
-  return [[...(root?[format(root)]:[]),...latest(thread.filter(p=>p!==root).slice(-199),24000)],
-    latest(channel.slice(-40),12000)];
+  return [format(thread,199,24000,root),format(channel,40,12000)];
 }
 
 export function responder(generate,handle='osaidbot') {

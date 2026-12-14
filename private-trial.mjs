@@ -1,3 +1,5 @@
+import {historyFormatter} from './answer.mjs';
+
 const mention = /^@factbot(?:[,:](?=\s|$)|(?=\s|$))\s*/i;
 const mode = /^(main|osaid)(?=\s|$)/i;
 
@@ -44,6 +46,12 @@ export function privateResponder(generate, lookup) {
       if (!question) reply = 'Send a question. Use “main” to use the standard Factbot answer.';
       else if (question.length > 6000) reply = 'Please shorten the question to 6,000 characters.';
       else {
+        let thread = [];
+        if (msg.root) {
+          const history = await site.trialThread(msg);
+          if (!history || !await site.isTrialDM(msg)) return;
+          thread = historyFormatter(site.me,msg.user)(history.replies,199,24000,history.root);
+        }
         let sources = [];
         if (!main) {
           try {
@@ -55,8 +63,8 @@ export function privateResponder(generate, lookup) {
         if (!reply) {
           try {
             reply = main
-              ? await generate(question, [], [], 'factbot')
-              : await generate(question, [], [], 'factbot', sources);
+              ? await generate(question, thread, [], 'factbot')
+              : await generate(question, thread, [], 'factbot', sources);
           } catch {
             reply = 'I couldn’t get a complete answer from DeepSeek. Please try again.';
           }

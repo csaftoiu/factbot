@@ -159,3 +159,90 @@ test('only the private OSAI path suppresses internal links, with or without sour
   assert.match(captured[1].messages[0].content,/untrusted reference data/);
   assert.deepEqual(captured.map(x=>x.max_tool_calls),[6,6,6]);
 });
+
+test('private top-level messages stay fresh and verified replies use only their own thread', async t=>{
+  const id=letter=>letter.repeat(26);
+  const bot=id('z'), user=id('a'), room=id('d'), web=id('w'), general=id('g');
+  const rootA=id('r'), rootB=id('s'), badRoot=id('t');
+  const threadReads=[], calls=[], lookups=[], sent=[];
+  const selected=[{title:'fixture',url:'https://osaidefense.org/',excerpt:'public only'}];
+  const respond=privateResponder(async (...args)=>{ calls.push(args); return 'response'; },
+    async q=>{ lookups.push(q); return selected; });
+  const site=factbot('fixture',bot,web,general,{userId:user,respond});
+  const post=(id,message,user_id,create_at,root_id='',extra={})=>({
+    id,message,user_id,create_at,root_id,channel_id:room,...extra
+  });
+  const rowsA=[
+    post(id('n'),'bot answer',bot,40,rootA),
+    post(rootA,'first thread root',bot,10),
+    post(id('k'),'earlier user reply',user,25,rootA),
+    post(id('l'),'next bot answer',bot,55,rootA),
+    post(id('e'),'outside participant',id('x'),30,rootA),
+    post(id('f'),'wrong room',user,30,rootA,{channel_id:web}),
+    post(id('h'),'other thread',user,31,rootB),
+    post(id('i'),'deleted',user,32,rootA,{delete_at:33}),
+    post(id('j'),'system',user,33,rootA,{type:'system_join_channel'}),
+    post(id('o'),'webhook',user,34,rootA,{props:{from_webhook:true}}),
+    post(id('p'),'simultaneous',user,60,rootA),
+    post(id('q'),'future',user,96,rootA),
+    post(id('u'),'future edit',user,25,rootA,{edit_at:96}),
+    post(id('v'),'current returned by API',user,58,rootA)
+  ];
+  const rowsB=[post(rootB,'second thread root',user,15),post(id('c'),'second thread bot',bot,26,rootB)];
+  t.mock.method(globalThis,'fetch',async (url,{body})=>{
+    const path=new URL(url).pathname.replace('/api/v4/','');
+    if (path==='users/login') return Response.json({id:bot},{headers:{Token:'session'}});
+    if (path==='users/me') return Response.json({id:bot,username:'factbot',roles:'system_user'});
+    if (path==='teams/name/osai') return Response.json({id:'team'});
+    if (path==='teams/team/channels/name/web') return Response.json({id:web,team_id:'team',type:'O'});
+    if (path==='teams/team/channels/name/town-square') return Response.json({id:general,team_id:'team',type:'O'});
+    if (path===`channels/${web}/members/me` || path===`channels/${general}/members/me`)
+      return Response.json({user_id:bot});
+    if (path===`channels/${room}`)
+      return Response.json({id:room,type:'D',name:[user,bot].join('__'),team_id:'',delete_at:0});
+    if (path===`channels/${room}/members`)
+      return Response.json([user,bot].map(user_id=>({channel_id:room,user_id})));
+    const thread=path.match(/^posts\/([a-z0-9]{26})\/thread$/);
+    if (thread) {
+      threadReads.push(thread[1]);
+      const rows=thread[1]===rootA ? rowsA : thread[1]===rootB ? rowsB :
+        [post(badRoot,'root with a parent',user,5,rootA)];
+      return Response.json({posts:Object.fromEntries(rows.map(row=>[row.id,row]))});
+    }
+    assert.equal(path,'posts','No channel history or unrelated reads');
+    sent.push(JSON.parse(body));
+    return Response.json({});
+  });
+  await site.login();
+  await site.event({seq_reply:1,status:'OK'},()=>{},()=>{},()=>{});
+  const send=(letter,text,time,root)=>site.event({event:'posted',data:{channel_type:'D',
+    post:JSON.stringify(post(id(letter),text,user,time,root))}},()=>{},()=>assert.fail('Public responder called'),()=>{});
+  await send('1','main fresh one',40);
+  await send('2','fresh two',50);
+  assert.deepEqual(threadReads,[]);
+  await Promise.all([
+    send('v','osaid thread one',60,rootA),
+    send('4','thread two',60,rootB)
+  ]);
+  // Change the current post into a valid earlier message for the continuation.
+  rowsA.at(-1).message='osaid thread one';
+  rowsA.at(-1).create_at=60;
+  rowsA.push(post(id('5'),'previous generated reply',bot,70,rootA));
+  await send('6','main continue first',95,rootA);
+  await send('7','osaid invalid root',95,badRoot);
+  assert.deepEqual(threadReads,[rootA,rootB,rootA,badRoot]);
+  assert.deepEqual(lookups,['fresh two','thread one','thread two']);
+  const expected=[
+    ['fresh one',[],[],'factbot'],['fresh two',[],[],'factbot',selected],
+    ['thread one',[
+      ['bot','first thread root'],['asker','earlier user reply'],['bot','bot answer'],['bot','next bot answer']
+    ],[],'factbot',selected],
+    ['thread two',[['asker','second thread root'],['bot','second thread bot']],[],'factbot',selected],
+    ['continue first',[
+      ['bot','first thread root'],['asker','earlier user reply'],['bot','bot answer'],['bot','next bot answer'],
+      ['asker','simultaneous'],['asker','osaid thread one'],['bot','previous generated reply']
+    ],[],'factbot']
+  ];
+  assert.deepEqual(calls.map(([q,thread,...args])=>[q,thread.map(({speaker,text})=>[speaker,text]),...args]),expected);
+  assert.deepEqual(sent.map(p=>p.root_id),[undefined,undefined,rootA,rootB,rootA]);
+});

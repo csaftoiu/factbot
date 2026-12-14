@@ -100,6 +100,24 @@ function mmAdapter(origin,headers,scope) {
         members.every(member=>member.channel_id===m.room) &&
         members.map(member=>member.user_id).sort().join('__')===pair;
     },
+    async trialThread(m) {
+      if (!scope?.trial || this.me!==scope.userId || m.user!==scope.trial.userId ||
+          !mmId.test(m.root) || !mmId.test(m.room) || !Number.isSafeInteger(m.time)) return null;
+      const {posts}=await api('posts/'+m.root+'/thread');
+      const earlier=p=>p && mmId.test(p.id) && p.id!==m.id && p.channel_id===m.room &&
+        (p.user_id===scope.userId || p.user_id===scope.trial.userId) &&
+        Number.isSafeInteger(p.create_at) && p.create_at>0 && p.create_at<m.time &&
+        (!p.edit_at || p.edit_at<m.time) && typeof p.message==='string' &&
+        !p.delete_at && !p.type && !p.props?.from_webhook && !p.props?.from_bot;
+      const root=posts?.[m.root];
+      if (!earlier(root) || root.id!==m.root || root.root_id) return null;
+      const replies=Object.entries(posts)
+        .filter(([id,p])=>id===p?.id && earlier(p) && p.root_id===root.id &&
+          p.create_at>=root.create_at && p.message)
+        .sort((a,b)=>a[1].create_at-b[1].create_at || a[0].localeCompare(b[0]))
+        .map(([,p])=>parse(p));
+      return {root:parse(root),replies};
+    },
     async isPublic(id) {
       if (scope && !scope.channels.has(id)) return false;
       const room=await api('channels/'+id);
