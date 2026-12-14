@@ -54,9 +54,9 @@ export function privateResponder(generate, lookup) {
         }
         if (!reply) {
           try {
-            reply = sources.length
-              ? await generate(question, [], [], 'factbot', sources)
-              : await generate(question, [], [], 'factbot');
+            reply = main
+              ? await generate(question, [], [], 'factbot')
+              : await generate(question, [], [], 'factbot', sources);
           } catch {
             reply = 'I couldn’t get a complete answer from DeepSeek. Please try again.';
           }
