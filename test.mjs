@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {answer,responder} from './answer.mjs';
@@ -52,16 +53,27 @@ test('both chat adapters preserve thread roots and post to the same room',async 
   assert.deepEqual(sent,[{channel_id:'open',root_id:'root',message:'yes'},{message:{rid:'open',tmid:'root',msg:'yes'}}]);
 });
 
-test('Flash request uses the published prompt, overrides unavailable tools and neutralizes pings',async t=>{
+test('Only Factbot gets web tools and its standalone prompt, both bots neutralize pings',async t=>{
   t.mock.method(globalThis,'fetch',async(url,opts)=>{
     const data=JSON.parse(opts.body);
     if (url.endsWith('/pick')) return Response.json({account_id:'fixture',env:{OPENROUTER_API_KEY:'fixture'}});
     if (url.endsWith('/used')) return Response.json({});
     assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
     assert.equal(data.model,'deepseek/deepseek-v4.1-flash');
-    assert.match(data.messages[0].content,/You are @grok.*You are @osaidbot/s);
+    const prompt=data.messages[0].content;
+    if (JSON.parse(data.messages[1].content).question==='current news') {
+      assert.equal(prompt,readFileSync(new URL('./factbot.txt',import.meta.url),'utf8'));
+      assert.match(prompt,/^You are @factbot, a DeepSeek Flash assistant/);
+      assert.doesNotMatch(prompt,/grok|xai|X tools|deployment overrides/i);
+      assert.deepEqual(data.tools.map(t=>t.type),['openrouter:web_search','openrouter:web_fetch']);
+      assert.equal(data.max_tool_calls,6);
+    } else {
+      assert.match(prompt,/You are @grok.*You are @osaidbot/s);
+      assert.equal(data.tools,undefined);
+    }
     return Response.json({choices:[{finish_reason:'stop',message:{content:'@all @channel'}}]});
   });
+  assert.doesNotMatch(await answer('current news',[],[],'factbot'),/@\w/);
   assert.doesNotMatch(await answer('question',[]),/@\w/);
 });
 
