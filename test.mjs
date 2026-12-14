@@ -171,10 +171,10 @@ test('hosted Rocket binds provider, cookie and token to exact hops and renews on
   assert(site.needsLogin());
 });
 
-test('factbot uses only explicit public Web mentions and rebuilds both histories per request',async t=>{
-  const id='u'.repeat(26), room='r'.repeat(26), sent=[], questions=[];
+test('factbot uses only explicit public Web and General mentions with separate histories',async t=>{
+  const id='u'.repeat(26), room='r'.repeat(26), general='g'.repeat(26), sent=[], questions=[];
   const base='https://chat.rockylinux.org/api/v4/';
-  const site=factbot('fixture',id,room);
+  const site=factbot('fixture',id,room,general);
   assert.equal(site.url,'wss://ws.chat.rockylinux.org/api/v4/websocket');
   const post=(id,message,extra={})=>({id,message,user_id:'visitor',create_at:4,channel_id:room,...extra});
   let expired=false, logins=0, reads=0;
@@ -192,13 +192,18 @@ test('factbot uses only explicit public Web mentions and rebuilds both histories
     if (path==='users/me') return Response.json({id,username:'factbot',roles:'system_user'});
     if (path==='teams/name/osai') return Response.json({id:'team'});
     if (path==='teams/team/channels/name/web') return Response.json({id:room,team_id:'team',type:'O'});
+    if (path==='teams/team/channels/name/town-square') return Response.json({id:general,team_id:'team',type:'O'});
+    if (path==='channels/'+general+'/members/me') return Response.json({user_id:id});
+    if (path==='channels/'+general) return Response.json({type:'O'});
+    if (path.startsWith('channels/'+general+'/posts?')) return Response.json({posts:[
+      post('web','web only'),post('general','general only',{channel_id:general})]});
     if (path==='channels/'+room+'/members/me') return Response.json({user_id:id});
     if (path==='channels/'+room) return Response.json({type:'O'});
     if (path.startsWith('channels/'+room+'/posts?')) {
       reads++;
       return Response.json({posts:[post('old','channel '+reads,{create_at:1}),
         post('future','later',{create_at:6}),post('other','unrelated',{root_id:'else'}),
-        post('secret','wrong room',{channel_id:'else'}),post('hidden','gone',{delete_at:1})]});
+        post('secret','wrong room',{channel_id:general}),post('hidden','gone',{delete_at:1})]});
     }
     if (path==='posts/root/thread') return Response.json({posts:[
       post('reply','answer',{root_id:'root',user_id:id,create_at:3}),
@@ -225,10 +230,13 @@ test('factbot uses only explicit public Web mentions and rebuilds both histories
   assert.equal(reads,0);
   await send(ping);
   await send(post('next','@factbot next?',{user_id:'another',root_id:''}));
+  await send(post('new','@factbot here?',{user_id:'third',channel_id:general}));
   assert.deepEqual(questions.map(([q,thread,channel,handle])=>[q,thread.map(p=>[p.speaker,p.text]),channel.map(p=>p.text),handle]),
-    [['why?',[['asker','original'],['bot','answer']],['channel 1'],'factbot'],['next?',[],['channel 2'],'factbot']]);
+    [['why?',[['asker','original'],['bot','answer']],['channel 1'],'factbot'],['next?',[],['channel 2'],'factbot'],
+     ['here?',[],['general only'],'factbot']]);
   assert.deepEqual(sent,[
     {channel_id:room,root_id:'root',message:'yes'},
-    {channel_id:room,message:'yes'}
+    {channel_id:room,message:'yes'},
+    {channel_id:general,message:'yes'}
   ]);
 });

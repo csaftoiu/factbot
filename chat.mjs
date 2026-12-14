@@ -17,13 +17,14 @@ export function mattermost(token, origin='http://127.0.0.1:8872') {
   return mmAdapter(origin,{Authorization:'Bearer '+token});
 }
 
-export function factbot(password,userId,channelId) {
-  if (!password || ![userId,channelId].every(id=>/^[a-z0-9]{26}$/.test(id)))
+export function factbot(password,userId,webId,generalId) {
+  const channels=new Map([[webId,'web'],[generalId,'town-square']]);
+  if (!password || channels.size!==2 || ![userId,webId,generalId].every(id=>/^[a-z0-9]{26}$/.test(id)))
     throw new Error('Invalid factbot configuration');
   const origin='https://chat.rockylinux.org';
   const headers={};
   const api=client(origin,'/api/v4/',headers);
-  const site=mmAdapter(origin,headers,{userId,channelId});
+  const site=mmAdapter(origin,headers,{userId,channels});
   site.url='wss://ws.chat.rockylinux.org/api/v4/websocket';
   site.login=async()=>{
     if (headers.Authorization) {
@@ -60,22 +61,24 @@ function mmAdapter(origin,headers,scope) {
         if (scope) {
           if (user.username!=='factbot' || user.id!==scope.userId || user.is_bot) throw new Error('identity');
           const team=await api('teams/name/osai');
-          const room=await api('teams/'+team.id+'/channels/name/web');
-          const member=await api('channels/'+scope.channelId+'/members/me');
-          if (room.id!==scope.channelId || room.team_id!==team.id || room.type!=='O' || room.delete_at ||
-              member.user_id!==user.id) throw new Error('channel');
+          await Promise.all([...scope.channels].map(async ([id,name])=>{
+            const room=await api('teams/'+team.id+'/channels/name/'+name);
+            const member=await api('channels/'+id+'/members/me');
+            if (room.id!==id || room.team_id!==team.id || room.type!=='O' || room.delete_at ||
+                member.user_id!==user.id) throw new Error('channel');
+          }));
         } else if (user.username!=='osaidbot' || !user.is_bot) throw new Error('identity');
         this.me=user.id;
         ready();
       }
       if (e.event==='posted' && this.me && e.data.channel_type==='O') {
         const p=JSON.parse(e.data.post);
-        if (scope && (p.channel_id!==scope.channelId || p.delete_at || p.edit_at)) return;
+        if (scope && (!scope.channels.has(p.channel_id) || p.delete_at || p.edit_at)) return;
         if (!p.type && !p.props?.from_webhook && !p.props?.from_bot) await onPost(this,parse(p));
       }
     },
     async isPublic(id) {
-      if (scope && id!==scope.channelId) return false;
+      if (scope && !scope.channels.has(id)) return false;
       const room=await api('channels/'+id);
       return room.type==='O' && !room.delete_at;
     },

@@ -73,7 +73,7 @@ async function watchMentions(site) {
 }
 if (rocky) {
   const password=readFileSync(process.env.CREDENTIALS_DIRECTORY+'/password','utf8');
-  connect(factbot(password,process.env.MM_USER_ID,process.env.MM_CHANNEL_ID));
+  connect(factbot(password,process.env.MM_USER_ID,process.env.MM_CHANNEL_ID,process.env.MM_GENERAL_CHANNEL_ID));
 } else {
   if (!MM_TOKEN) throw new Error('Missing Mattermost token');
   if (ROCKET_ORIGIN!==undefined) {
