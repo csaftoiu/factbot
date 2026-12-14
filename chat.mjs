@@ -17,14 +17,18 @@ export function mattermost(token, origin='http://127.0.0.1:8872') {
   return mmAdapter(origin,{Authorization:'Bearer '+token});
 }
 
-export function factbot(password,userId,webId,generalId) {
+const mmId = /^[a-z0-9]{26}$/;
+
+export function factbot(password,userId,webId,generalId,trial) {
   const channels=new Map([[webId,'web'],[generalId,'town-square']]);
   if (!password || channels.size!==2 || ![userId,webId,generalId].every(id=>/^[a-z0-9]{26}$/.test(id)))
     throw new Error('Invalid factbot configuration');
+  if (trial && (!mmId.test(trial.userId) || trial.userId===userId || typeof trial.respond!=='function'))
+    throw new Error('Invalid private trial configuration');
   const origin='https://chat.rockylinux.org';
   const headers={};
   const api=client(origin,'/api/v4/',headers);
-  const site=mmAdapter(origin,headers,{userId,channels});
+  const site=mmAdapter(origin,headers,{userId,channels,trial});
   site.url='wss://ws.chat.rockylinux.org/api/v4/websocket';
   site.login=async()=>{
     if (headers.Authorization) {
@@ -71,11 +75,30 @@ function mmAdapter(origin,headers,scope) {
         this.me=user.id;
         ready();
       }
+      if (scope?.trial && e.event==='posted' && this.me && e.data.channel_type==='D') {
+        const p=JSON.parse(e.data.post);
+        if (p.user_id===scope.trial.userId && mmId.test(p.id) && mmId.test(p.channel_id) &&
+            (!p.root_id || mmId.test(p.root_id)) && typeof p.message==='string' &&
+            !p.type && !p.delete_at && !p.edit_at && !p.props?.from_webhook && !p.props?.from_bot)
+          await scope.trial.respond(this,parse(p));
+        return;
+      }
       if (e.event==='posted' && this.me && e.data.channel_type==='O') {
         const p=JSON.parse(e.data.post);
         if (scope && (!scope.channels.has(p.channel_id) || p.delete_at || p.edit_at)) return;
         if (!p.type && !p.props?.from_webhook && !p.props?.from_bot) await onPost(this,parse(p));
       }
+    },
+    async isTrialDM(m) {
+      if (!scope?.trial || this.me!==scope.userId || m.user!==scope.trial.userId || !mmId.test(m.room)) return false;
+      const pair=[scope.userId,scope.trial.userId].sort().join('__');
+      const room=await api('channels/'+m.room);
+      if (room.id!==m.room || room.type!=='D' || room.name!==pair || room.team_id!=='' || room.delete_at!==0)
+        return false;
+      const members=await api('channels/'+m.room+'/members?page=0&per_page=3');
+      return this.me===scope.userId && Array.isArray(members) && members.length===2 &&
+        members.every(member=>member.channel_id===m.room) &&
+        members.map(member=>member.user_id).sort().join('__')===pair;
     },
     async isPublic(id) {
       if (scope && !scope.channels.has(id)) return false;

@@ -1,5 +1,7 @@
 import {readFileSync} from 'node:fs';
 import {responder,answer} from './answer.mjs';
+import {loadCorpus, rankSources, relevantSources} from './jev.mjs';
+import {privateResponder} from './private-trial.mjs';
 import {mattermost,rocket,factbot} from './chat.mjs';
 const {MM_TOKEN,MM_BOT_ID,MM_ORIGIN,ROCKET_ORIGIN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
 const rocky=process.argv[2]==='factbot';
@@ -73,7 +75,16 @@ async function watchMentions(site) {
 }
 if (rocky) {
   const password=readFileSync(process.env.CREDENTIALS_DIRECTORY+'/password','utf8');
-  connect(factbot(password,process.env.MM_USER_ID,process.env.MM_CHANNEL_ID,process.env.MM_GENERAL_CHANNEL_ID));
+  const {FACTBOT_TRIAL_USER_ID, FACTBOT_TRIAL_CORPUS, CREDENTIALS_DIRECTORY}=process.env;
+  let trial;
+  if (FACTBOT_TRIAL_USER_ID!==undefined) {
+    const sources=loadCorpus(FACTBOT_TRIAL_CORPUS);
+    const key=readFileSync(CREDENTIALS_DIRECTORY+'/jev','utf8').trim();
+    if (!key) throw new Error('Empty Jev credential');
+    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer, async question =>
+      relevantSources(await rankSources(question,sources,key)))};
+  }
+  connect(factbot(password,process.env.MM_USER_ID,process.env.MM_CHANNEL_ID,process.env.MM_GENERAL_CHANNEL_ID,trial));
 } else {
   if (!MM_TOKEN) throw new Error('Missing Mattermost token');
   if (ROCKET_ORIGIN!==undefined) {
