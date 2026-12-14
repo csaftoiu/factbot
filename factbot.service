@@ -1,0 +1,27 @@
+[Unit]
+Description=Factbot for Rocky Linux OSAI Web
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/factbot
+EnvironmentFile=/etc/factbot.env
+ExecStart=/usr/bin/node main.mjs factbot
+Restart=always
+RestartPreventExitStatus=78
+LoadCredential=password:/etc/factbot.password
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=256M
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,14 +1,29 @@
+import {readFileSync} from 'node:fs';
 import {responder,answer} from './answer.mjs';
-import {mattermost,rocket} from './chat.mjs';
+import {mattermost,rocket,factbot} from './chat.mjs';
 const {MM_TOKEN,MM_BOT_ID,MM_ORIGIN,ROCKET_ORIGIN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
-if (!MM_TOKEN || !AGENT_ROUTER_HOME || !AGENT_ROUTER_HOME_KEY) throw new Error('Missing credentials');
-if (ROCKET_ORIGIN!==undefined) {
-  if (ROCKET_ORIGIN!=='https://chat.osaid.io' || MM_ORIGIN!=='https://mm.osaid.io' || !MM_BOT_ID)
-    throw new Error('Invalid shared login configuration');
-} else if (!ROCKET_PASSWORD) throw new Error('Missing local Rocket credential');
-const respond=responder(answer);
+const rocky=process.argv[2]==='factbot';
+if (!AGENT_ROUTER_HOME || !AGENT_ROUTER_HOME_KEY) throw new Error('Missing router credentials');
+const respond=responder(answer,rocky?'factbot':'osaidbot');
 
-function connect(site) {
+let retry=5000;
+function reconnect(site) {
+  setTimeout(()=>connect(site),retry);
+  retry=Math.min(retry*2,300000);
+}
+
+async function connect(site) {
+  if (site.login) {
+    try { await site.login(); }
+    catch (err) {
+      console.error(site.name,'login failed',/^HTTP \d+$/.test(err.message)?err.message:err.name);
+      if (['HTTP 400','HTTP 401','HTTP 403','identity'].includes(err.message)) {
+        process.exitCode=78; // Invalid credentials need operator attention.
+        return;
+      }
+      return reconnect(site);
+    }
+  }
   const socket=new WebSocket(site.url);
   const send=data=>socket.send(JSON.stringify(data));
   let online=false;
@@ -16,6 +31,7 @@ function connect(site) {
   const ready=()=>{
     clearTimeout(timer);
     online=true;
+    retry=5000;
     console.log(site.name,'connected');
   };
   socket.onopen=()=>site.open(send);
@@ -23,17 +39,17 @@ function connect(site) {
     try { await site.event(JSON.parse(e.data),send,respond,ready); }
     catch (err) {
       console.error(site.name, /^HTTP \d+$/.test(err.message)?err.message:err.name);
-      if (!online) socket.close();
+      if (!online || err.message==='HTTP 401') socket.close();
     }
   };
   socket.onerror=()=>socket.close();
   socket.onclose=()=>{
     clearTimeout(timer);
     console.warn(site.name,'disconnected');
-    setTimeout(()=>connect(site),5000);
+    reconnect(site);
   };
 }
-connect(mattermost(MM_TOKEN,MM_ORIGIN));
+
 async function watchMentions(site) {
   let backoff=65000;
   for (;;) {
@@ -55,4 +71,15 @@ async function watchMentions(site) {
     await new Promise(resolve=>setTimeout(resolve,delay));
   }
 }
-watchMentions(rocket(ROCKET_PASSWORD,ROCKET_ORIGIN,MM_TOKEN,MM_BOT_ID));
+if (rocky) {
+  const password=readFileSync(process.env.CREDENTIALS_DIRECTORY+'/password','utf8');
+  connect(factbot(password,process.env.MM_USER_ID,process.env.MM_CHANNEL_ID));
+} else {
+  if (!MM_TOKEN) throw new Error('Missing Mattermost token');
+  if (ROCKET_ORIGIN!==undefined) {
+    if (ROCKET_ORIGIN!=='https://chat.osaid.io' || MM_ORIGIN!=='https://mm.osaid.io' || !MM_BOT_ID)
+      throw new Error('Invalid shared login configuration');
+  } else if (!ROCKET_PASSWORD) throw new Error('Missing local Rocket credential');
+  connect(mattermost(MM_TOKEN,MM_ORIGIN));
+  watchMentions(rocket(ROCKET_PASSWORD,ROCKET_ORIGIN,MM_TOKEN,MM_BOT_ID));
+}

@@ -14,27 +14,73 @@ function client(origin, prefix, headers) {
 
 export function mattermost(token, origin='http://127.0.0.1:8872') {
   if (!['http://127.0.0.1:8872','https://mm.osaid.io'].includes(origin)) throw new Error('Invalid Mattermost origin');
-  const api = client(origin,'/api/v4/',{Authorization:'Bearer '+token});
+  return mmAdapter(origin,{Authorization:'Bearer '+token});
+}
+
+export function factbot(password,userId,channelId) {
+  if (!password || ![userId,channelId].every(id=>/^[a-z0-9]{26}$/.test(id)))
+    throw new Error('Invalid factbot configuration');
+  const origin='https://chat.rockylinux.org';
+  const headers={};
+  const api=client(origin,'/api/v4/',headers);
+  const site=mmAdapter(origin,headers,{userId,channelId});
+  site.login=async()=>{
+    if (headers.Authorization) {
+      try { await api('users/me'); return; }
+      catch (err) {
+        if (err.message!=='HTTP 401') throw err;
+        delete headers.Authorization;
+      }
+    }
+    const response=await fetch(origin+'/api/v4/users/login',{
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
+      headers:{'Content-Type':'application/json','User-Agent':agent},
+      body:JSON.stringify({login_id:'factbot',password})
+    });
+    if (!response.ok) throw new Error('HTTP '+response.status);
+    const token=response.headers.get('token');
+    if (!token || (await response.json()).id!==userId) throw new Error('identity');
+    headers.Authorization='Bearer '+token;
+  };
+  return site;
+}
+
+function mmAdapter(origin,headers,scope) {
+  const api=client(origin,'/api/v4/',headers);
   const parse = p=>({id:p.id,room:p.channel_id,root:p.root_id,user:p.user_id,time:p.create_at,text:p.message});
   return {
     name:'mattermost', url:origin.replace(/^http/,'ws')+'/api/v4/websocket',
-    open(send) { send({seq:1,action:'authentication_challenge',data:{token}}); },
+    open(send) { this.me=undefined; send({seq:1,action:'authentication_challenge',data:{token:headers.Authorization.slice(7)}}); },
     async event(e,send,onPost,ready) {
       if (e.seq_reply===1) {
         if (e.status!=='OK') throw new Error('login');
         const user = await api('users/me');
-        if (user.username!=='osaidbot' || !user.is_bot || user.delete_at || user.roles!=='system_user') throw new Error('identity');
+        if (user.delete_at || user.roles!=='system_user') throw new Error('identity');
+        if (scope) {
+          if (user.username!=='factbot' || user.id!==scope.userId || user.is_bot) throw new Error('identity');
+          const team=await api('teams/name/osai');
+          const room=await api('teams/'+team.id+'/channels/name/web');
+          const member=await api('channels/'+scope.channelId+'/members/me');
+          if (room.id!==scope.channelId || room.team_id!==team.id || room.type!=='O' || room.delete_at ||
+              member.user_id!==user.id) throw new Error('channel');
+        } else if (user.username!=='osaidbot' || !user.is_bot) throw new Error('identity');
         this.me=user.id;
         ready();
       }
       if (e.event==='posted' && this.me && e.data.channel_type==='O') {
         const p=JSON.parse(e.data.post);
+        if (scope && (p.channel_id!==scope.channelId || p.delete_at || p.edit_at)) return;
         if (!p.type && !p.props?.from_webhook && !p.props?.from_bot) await onPost(this,parse(p));
       }
     },
     async isPublic(id) {
+      if (scope && id!==scope.channelId) return false;
       const room=await api('channels/'+id);
       return room.type==='O' && !room.delete_at;
+    },
+    async recent(m) {
+      const {posts}=await api('channels/'+m.room+'/posts?per_page=40&before='+m.id+'&collapsed_threads=true');
+      return Object.values(posts).filter(p=>!p.root_id && !p.delete_at && !p.type).map(parse);
     },
     async thread(m) {
       const {posts}=await api('posts/'+m.root+'/thread');

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {answer,responder} from './answer.mjs';
-import {mattermost,rocket} from './chat.mjs';
+import {mattermost,rocket,factbot} from './chat.mjs';
 
 test('respond once, only to a full mention in a public channel, with same-thread context',async()=>{
   const answers=[],posts=[];
@@ -145,4 +145,62 @@ test('hosted Rocket binds provider, cookie and token to exact hops and renews on
   revoked=true;
   await assert.rejects(site.poll(()=>{}),/HTTP 401/);
   assert(site.needsLogin());
+});
+
+test('factbot uses only explicit public Web mentions and rebuilds both histories per request',async t=>{
+  const id='u'.repeat(26), room='r'.repeat(26), sent=[], questions=[];
+  const base='https://chat.rockylinux.org/api/v4/';
+  const site=factbot('fixture',id,room);
+  const post=(id,message,extra={})=>({id,message,user_id:'visitor',create_at:4,channel_id:room,...extra});
+  let expired=false, logins=0, reads=0;
+  t.mock.method(globalThis,'fetch',async(url,{headers,body,redirect})=>{
+    assert.equal(redirect,'error');
+    assert.ok(url.startsWith(base));
+    const path=url.slice(base.length);
+    if (path==='users/login') {
+      assert.deepEqual(JSON.parse(body),{login_id:'factbot',password:'fixture'});
+      expired=false;
+      return Response.json({id},{headers:{Token:'session'+(++logins)}});
+    }
+    assert.equal(headers.Authorization,'Bearer session'+logins);
+    if (expired) return new Response(null,{status:401});
+    if (path==='users/me') return Response.json({id,username:'factbot',roles:'system_user'});
+    if (path==='teams/name/osai') return Response.json({id:'team'});
+    if (path==='teams/team/channels/name/web') return Response.json({id:room,team_id:'team',type:'O'});
+    if (path==='channels/'+room+'/members/me') return Response.json({user_id:id});
+    if (path==='channels/'+room) return Response.json({type:'O'});
+    if (path.startsWith('channels/'+room+'/posts?')) {
+      reads++;
+      return Response.json({posts:[post('old','channel '+reads,{create_at:1}),
+        post('future','later',{create_at:6}),post('other','unrelated',{root_id:'else'}),
+        post('secret','wrong room',{channel_id:'else'}),post('hidden','gone',{delete_at:1})]});
+    }
+    if (path==='posts/root/thread') return Response.json({posts:[
+      post('reply','answer',{root_id:'root',user_id:id,create_at:3}),
+      post('root','original',{create_at:2}),post('ping','current',{root_id:'root'})]});
+    assert.equal(path,'posts');
+    sent.push(JSON.parse(body));
+    return Response.json({});
+  });
+  const reply=responder(async(...args)=>{questions.push(args);return 'yes'},'factbot');
+  const event=e=>site.event(e,()=>{},reply,()=>{});
+  await site.login();
+  await site.login();
+  assert.equal(logins,1);
+  expired=true;
+  await site.login();
+  site.open(({data})=>assert.equal(data.token,'session2'));
+  await event({seq_reply:1,status:'OK'});
+  const send=(p,channel_type='O')=>event({event:'posted',data:{post:JSON.stringify(p),channel_type}});
+  const ping=post('ping','@FACTBOT why?',{root_id:'root'});
+  for(const text of ['hello','@osaidbot','> @factbot quoted','`@factbot`','@factbot-extra']) await send({...ping,message:text});
+  await send({...ping,channel_id:'other'});
+  await send(ping,'P');
+  await send({...ping,user_id:id});
+  assert.equal(reads,0);
+  await send(ping);
+  await send(post('next','@factbot next?',{user_id:'another'}));
+  assert.deepEqual(questions.map(([q,thread,channel,handle])=>[q,thread.map(p=>[p.speaker,p.text]),channel.map(p=>p.text),handle]),
+    [['why?',[['asker','original'],['bot','answer']],['channel 1'],'factbot'],['next?',[],['channel 2'],'factbot']]);
+  assert.deepEqual(sent.map(p=>p.root_id),['root','next']);
 });
