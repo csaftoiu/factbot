@@ -151,6 +151,7 @@ test('factbot uses only explicit public Web mentions and rebuilds both histories
   const id='u'.repeat(26), room='r'.repeat(26), sent=[], questions=[];
   const base='https://chat.rockylinux.org/api/v4/';
   const site=factbot('fixture',id,room);
+  assert.equal(site.url,'wss://ws.chat.rockylinux.org/api/v4/websocket');
   const post=(id,message,extra={})=>({id,message,user_id:'visitor',create_at:4,channel_id:room,...extra});
   let expired=false, logins=0, reads=0;
   t.mock.method(globalThis,'fetch',async(url,{headers,body,redirect})=>{

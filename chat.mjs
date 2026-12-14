@@ -24,6 +24,7 @@ export function factbot(password,userId,channelId) {
   const headers={};
   const api=client(origin,'/api/v4/',headers);
   const site=mmAdapter(origin,headers,{userId,channelId});
+  site.url='wss://ws.chat.rockylinux.org/api/v4/websocket';
   site.login=async()=>{
     if (headers.Authorization) {
       try { await api('users/me'); return; }

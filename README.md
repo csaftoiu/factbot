@@ -21,7 +21,7 @@ Includes xAI's [published X bot prompt](https://github.com/xai-org/grok-prompts/
 
 ## @factbot on Rocky Linux Mattermost
 
-This deployment runs separately, with the dedicated regular account factbot. It only handles new explicit @factbot mentions in the public OSAI Web channel. Thread follow-ups need a new mention. It ignores other channels, DMs, message edits, its own messages, webhook posts and mentions confined to Markdown blockquotes or backticks. The service uses no Rocket.Chat credentials or connections.
+This deployment runs separately, with the dedicated regular account factbot. Rocky serves REST on chat.rockylinux.org and advertises ws.chat.rockylinux.org for WebSocket events. Both hosts are pinned. It only handles new explicit @factbot mentions in the public OSAI Web channel. Thread follow-ups need a new mention. It ignores other channels, DMs, message edits, its own messages, webhook posts and mentions confined to Markdown blockquotes or backticks. The service uses no Rocket.Chat credentials or connections.
 
 Each question starts a fresh DeepSeek Flash request. In addition to the question, OpenRouter and its provider receive earlier public text from that channel (up to 40 recent top-level messages, 12,000 characters total) and, when applicable, the thread root and up to 199 recent replies (24,000 reply characters). Each message is capped at 1,200 characters. The two histories are ordered separately, with timestamps and per-request speaker labels. The service keeps no transcript. Account IDs are used locally to restrict access and attribute messages.
 
