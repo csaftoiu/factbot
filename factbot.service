@@ -12,6 +12,7 @@ ExecStart=/usr/bin/node main.mjs factbot
 Restart=always
 RestartPreventExitStatus=78
 LoadCredential=password:/etc/factbot.password
+LoadCredential=openrouter:/etc/factbot.openrouter
 RestartSec=5
 NoNewPrivileges=yes
 PrivateTmp=yes

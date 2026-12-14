@@ -20,7 +20,11 @@ function router(path,body) {
 
 export async function answer(question, thread, channel, handle='osaidbot') {
   const date=new Date().toISOString().slice(0,10);
-  const {account_id,env}=await router('/pick',route);
+  // A capped Factbot key must never spill into the shared pool.
+  const {account_id,env}=handle==='factbot'
+    ? {account_id:'openrouter:factbot',env:{OPENROUTER_API_KEY:
+        readFileSync(process.env.CREDENTIALS_DIRECTORY+'/openrouter','utf8').trim()}}
+    : await router('/pick',route);
   if (!env?.OPENROUTER_API_KEY) throw new Error('No account available');
   const start=Date.now();
   let usage,ok=false;

@@ -1,4 +1,5 @@
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {answer,responder} from './answer.mjs';
@@ -54,14 +55,23 @@ test('both chat adapters preserve thread roots and post to the same room',async 
 });
 
 test('Flash 1214 uses one prompt, web tools and neutralizes pings',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/factbot-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir});
+  let picks=0;
   t.mock.method(globalThis,'fetch',async(url,opts)=>{
     const data=JSON.parse(opts.body);
-    if (url.endsWith('/pick')) return Response.json({account_id:'fixture',env:{OPENROUTER_API_KEY:'fixture'}});
+    if (url.endsWith('/pick')) {
+      picks++;
+      return Response.json({account_id:'fixture',env:{OPENROUTER_API_KEY:'fixture'}});
+    }
     if (url.endsWith('/used')) return Response.json({});
     assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
     assert.equal(data.model,'deepseek/deepseek-v4.1-flash-1214');
     const prompt=data.messages[0].content;
     const handle=JSON.parse(data.messages[1].content).question==='current news'?'factbot':'osaidbot';
+    if(opts.headers.Authorization==='Bearer exhausted') return new Response(null,{status:402});
+    assert.equal(opts.headers.Authorization,handle==='factbot'?'Bearer dedicated':'Bearer fixture');
     const template=readFileSync(new URL('./factbot.txt',import.meta.url),'utf8');
     assert.equal(prompt,template.replace('@factbot','@'+handle));
     assert.ok(prompt.startsWith('You are @'+handle+', a DeepSeek Flash assistant'));
@@ -70,7 +80,12 @@ test('Flash 1214 uses one prompt, web tools and neutralizes pings',async t=>{
     assert.equal(data.max_tool_calls,6);
     return Response.json({choices:[{finish_reason:'stop',message:{content:'@all @channel'}}]});
   });
+  await assert.rejects(answer('current news',[],[],'factbot'),{code:'ENOENT'});
+  writeFileSync(dir+'/openrouter','dedicated\n');
   assert.doesNotMatch(await answer('current news',[],[],'factbot'),/@\w/);
+  writeFileSync(dir+'/openrouter','exhausted');
+  await assert.rejects(answer('current news',[],[],'factbot'),/HTTP 402/);
+  assert.equal(picks,0);
   assert.doesNotMatch(await answer('question',[]),/@\w/);
 });
 
