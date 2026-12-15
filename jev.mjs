@@ -5,8 +5,10 @@ import {setTimeout as delay} from 'node:timers/promises';
 const MODEL = 'jev-latest';
 const BATCH_SIZE = 20;
 const RESEND_AFTER = 1800;
-const CUT = 3.75;
+const MIN_RELEVANCE = 3;
 const TOP = 3;
+const TOP_OUTSIDE_TRACKER = 6;
+const TRACKER = 'https://osaidefense.org/policy-tracker/';
 const QUESTION = 'Based on the filename and description, how relevant are the contents of this file likely to be as context for properly answering and executing the prompt?';
 const LEVELS = ['not relevant whatsoever', 'probably not relevant', 'may or may not be relevant',
   'very likely relevant', 'essential and indispensable'];
@@ -94,6 +96,9 @@ export async function rankSources(question, sources, key, recordUsage, signal) {
 }
 
 export function relevantSources(ranked) {
-  return ranked.filter(({level}) => level > CUT).slice(0, TOP)
-    .map(({source}) => source);
+  // Let the reader judge the whole shortlist once Jev finds a plausible match.
+  if (!(ranked[0]?.level >= MIN_RELEVANCE)) return [];
+  const articles = new Set(ranked.filter(({source}) => !source.url.startsWith(TRACKER))
+    .slice(0, TOP_OUTSIDE_TRACKER));
+  return ranked.filter((candidate, i) => i < TOP || articles.has(candidate)).map(({source}) => source);
 }

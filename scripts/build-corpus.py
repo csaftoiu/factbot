@@ -21,10 +21,20 @@ BLOCK = {'h1', 'h2', 'h3', 'h4', 'li', 'p', 'dt', 'dd', 'summary'}
 # Authored page descriptions that name the situations where the page matters.
 # Keep these concise and review against the source when rebuilding.
 DESCRIPTIONS = {
+    SITE+'/': (
+        'Homepage case for openness when weighing the dangers and social harms of AI development. '
+        'Argues AI should not spy, lie, or sabotage work and that control by closed remote providers '
+        'creates these risks. As AI becomes basic infrastructure, a few firms can dictate prices '
+        'and rules; open source offers scrutiny and lets people download and build independently. '
+        'Connects safety and security concerns, audits and misuse to the debate about who should '
+        'control AI development and which rules to adopt.'
+    ),
     SITE+'/why-open-ai/': (
-        'Arguments for open-weight and open-source AI: small and neighborhood businesses '
-        'can run models locally on their own hardware, protect sensitive customer data, '
-        'avoid dependence on a vendor or an enterprise contract, and benefit from competition.'
+        'Case for open AI despite safety concerns. Supports sensible, evidence-based safety policy '
+        'and proportionate regulation small developers can follow. Explains dangers of concentrated '
+        'control by closed providers or captured regulators: lock-in, higher prices, and permission '
+        'to innovate. Running open models locally can protect sensitive customer data, help small '
+        'businesses avoid vendor dependence, and spread scrutiny and bargaining power.'
     ),
     SITE+'/campaigns/stop-the-trace-act/': (
         'OSAI Defense’s position opposing the TRACE Act, H.R. 11301, as written: Congress '
@@ -33,10 +43,11 @@ DESCRIPTIONS = {
         'anonymous research, and harm to small hosts and independent developers.'
     ),
     SITE+'/principles/': (
-        'OSAI Defense policy positions on proportionate AI safety regulation, '
-        'protecting volunteer open-source maintainers and weight publishers from compliance '
-        'duties made for large commercial deployments, scaling duties with risk and resources, '
-        'and avoiding industry capture by dominant AI companies.'
+        'Eight principles for deciding whether and how to regulate AI development when AI can be '
+        'dangerous or socially harmful. Supports evidence-based safety measures aimed at demonstrated '
+        'harms and harmful conduct, while protecting publishing and sharing open model weights. '
+        'Scale obligations to actual risk and resources, protect volunteer maintainers and small '
+        'developers, and prevent regulatory capture by dominant AI companies.'
     ),
     SITE+'/campaigns/protect-open-source-in-the-states/': (
         'State campaign to protect open-weight sharing, volunteer developers and independent '

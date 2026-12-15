@@ -94,7 +94,7 @@ test('only the configured Rocky D pair can reach lookup or reply, including a ra
   assert.deepEqual(parseQuestion('osaid-policy'),{main:false,question:'osaid-policy'});
 });
 
-test('Jev sends only the question and all pointers in groups of twenty, then applies the strict cut and cap', async t=>{
+test('Jev sends only the question and all pointers in groups of twenty, then shortlists companions only when there is a plausible match', async t=>{
   const requests=[];
   const sources=Array.from({length:42},(_,i)=>({
     title:'title'+i, url:'https://osaidefense.org/source-'+i+'/',
@@ -106,15 +106,24 @@ test('Jev sends only the question and all pointers in groups of twenty, then app
     requests.push(req);
     return Response.json({answers:Object.fromEntries(Object.entries(req.questions).map(([k,v])=>{
       const i=Number(v.instructions.filename.slice(5));
-      return [k,{score:i===0 ? 2.75 : i<6 ? 4-i/10 : 0}];
+      return [k,{score:i===0 ? 1.99 : i<6 ? 4-i/10 : 0}];
     })),usage:{input_tokens:100}});
   });
   const result=await rankSources('current synthetic question',sources,'test-key');
   assert.deepEqual(requests.map(r=>Object.keys(r.questions).length),[20,20,2]);
   assert(requests.every(r=>r.state==='current synthetic question' && r.model==='jev-latest'));
   assert.doesNotMatch(JSON.stringify(requests),/https:|private-to-answer-only/);
-  assert.deepEqual(relevantSources(result).map(x=>x.title),['title1','title2','title3']);
-  assert.deepEqual(relevantSources([result.find(x=>x.source===sources[0])]),[]);
+  assert.deepEqual(relevantSources(result).map(x=>x.title),
+    ['title1','title2','title3','title4','title5','title0']);
+  const weak=result.slice(5);
+  assert.deepEqual(relevantSources(weak),[]);
+  assert.deepEqual(relevantSources([]),[]);
+  assert.deepEqual(relevantSources([{source:sources[1],level:3},weak[0]]),[sources[1],sources[0]]);
+  const trackerHeavy=result.map(({source,level},i)=>({
+    level, source:i<7 ? {...source,url:'https://osaidefense.org/policy-tracker/bill-'+i+'/'} : source
+  }));
+  assert.deepEqual(relevantSources(trackerHeavy),
+    [...trackerHeavy.slice(0,3),...trackerHeavy.slice(7,13)].map(({source})=>source));
 });
 
 test('only the private OSAI path suppresses internal links, with or without sources', async t=>{
