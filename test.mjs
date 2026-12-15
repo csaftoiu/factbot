@@ -460,6 +460,168 @@ test('Grok corpus replays all 100 mentions without leaking future answers',async
   }
 });
 
+// Historical Mattermost cases (e.g. public /pl/ permalinks) for offline harness
+// checks and future live prompt replays.
+test('Mattermost corpus replays saved mentions with permalinks and @usernames without leaking future posts',async t=>{
+  const cases=JSON.parse(readFileSync(new URL('./fixtures/mattermost.json',import.meta.url)));
+  assert.ok(cases.length>=1);
+  assert.equal(new Set(cases.map(c=>c.case)).size,cases.length);
+  assert.equal(new Set(cases.map(c=>c.id)).size,cases.length);
+  const dir=mkdtempSync(tmpdir()+'/factbot-mm-corpus-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  writeFileSync(dir+'/openrouter','fixture');
+  t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir,
+    AGENT_ROUTER_HOME:'https://router.invalid',AGENT_ROUTER_HOME_KEY:'fixture'});
+  t.mock.timers.enable({apis:['Date']});
+  t.mock.method(console,'log',()=>{});
+  t.mock.method(console,'error',()=>{});
+  t.mock.method(console,'warn',()=>{});
+
+  const makeId=(prefix,n)=>(prefix+String(n)).padEnd(26,'0').slice(0,26);
+  const botId=makeId('bot',0);
+  const baseChannels=[
+    ['web','Web',makeId('chanweb',1)],
+    ['town-square','General',makeId('changen',2)],
+    ['off-topic','Off-Topic',makeId('chanoff',3)],
+  ];
+  const baseBySlug=new Map(baseChannels.map(([slug,display,id])=>[slug,{id,name:slug,display_name:display,type:'O',team_id:'osai-team',delete_at:0}]));
+  let onFetch;
+  t.mock.method(globalThis,'fetch',(url,opts)=>onFetch(url,opts));
+
+  for (const c of cases) {
+    const time=Date.parse(c.timestamp);
+    t.mock.timers.setTime(time);
+
+    const channelsBySlug=new Map(baseBySlug);
+    const ensureChannel=(slug,display)=>{
+      if (!channelsBySlug.has(slug)) {
+        const id=makeId('chanx',channelsBySlug.size+1);
+        channelsBySlug.set(slug,{id,name:slug,display_name:display||slug,type:'O',team_id:'osai-team',delete_at:0});
+      }
+      return channelsBySlug.get(slug);
+    };
+    const room=ensureChannel(c.channel.slug,c.channel.name);
+    for (const lp of c.linkedPosts??[]) ensureChannel(lp.channelSlug,lp.channelName);
+    const channelsById=new Map([...channelsBySlug.values()].map(ch=>[ch.id,ch]));
+
+    const userIdByName=new Map([['factbot',botId]]);
+    const ensureUser=name=>{
+      const key=name.toLowerCase();
+      if (!userIdByName.has(key)) userIdByName.set(key,makeId('usr',userIdByName.size));
+      return userIdByName.get(key);
+    };
+    const askerId=ensureUser(c.author);
+    for (const p of [...(c.channelHistory??[]),...(c.thread??[])]) ensureUser(p.author);
+    for (const lp of c.linkedPosts??[]) {
+      ensureUser(lp.author);
+      if (lp.threadRoot) ensureUser(lp.threadRoot.author);
+    }
+    const usersById=new Map([...userIdByName.entries()].map(([username,id])=>[id,{id,username}]));
+
+    const toPost=(p,channelId,rootId='')=>({
+      id:p.id,channel_id:channelId,root_id:rootId,user_id:ensureUser(p.author),
+      create_at:Date.parse(p.timestamp),delete_at:0,type:'',message:p.text,
+    });
+    const postsById=new Map();
+    const channelPosts={};
+    for (const p of c.channelHistory??[]) {
+      const row=toPost(p,room.id,'');
+      postsById.set(row.id,row);
+      channelPosts[row.id]=row;
+    }
+    const futureChanId=makeId('futurec',1);
+    channelPosts[futureChanId]={id:futureChanId,channel_id:room.id,root_id:'',user_id:botId,
+      create_at:time+1,delete_at:0,type:'',message:'FUTURE-CHANNEL-POST'};
+
+    const threadPosts={};
+    for (const p of c.thread??[]) {
+      const row=toPost(p,room.id,p.id===c.root?'':(c.root??''));
+      postsById.set(row.id,row);
+      threadPosts[row.id]=row;
+    }
+    if (c.root) {
+      const futureThreadId=makeId('futuret',1);
+      threadPosts[futureThreadId]={id:futureThreadId,channel_id:room.id,root_id:c.root,user_id:botId,
+        create_at:time+1,delete_at:0,type:'',message:'FUTURE-THREAD-POST'};
+    }
+    for (const lp of c.linkedPosts??[]) {
+      const ch=channelsBySlug.get(lp.channelSlug);
+      if (lp.threadRoot) {
+        const rootRow=toPost(lp.threadRoot,ch.id,'');
+        postsById.set(rootRow.id,rootRow);
+      }
+      const row=toPost(lp,ch.id,lp.threadRoot?.id??'');
+      postsById.set(row.id,row);
+    }
+
+    let packet=null;
+    const posted=[];
+    onFetch=async(url,opts)=>{
+      if (url==='https://router.invalid/used') return Response.json({});
+      if (url==='https://openrouter.ai/api/v1/chat/completions') {
+        packet=JSON.parse(opts.body);
+        return Response.json({id:`gen-mm-${c.case}`,choices:[{finish_reason:'stop',native_finish_reason:'stop',
+          message:{content:c.reference.reply}}],usage:{prompt_tokens:100,completion_tokens:50}});
+      }
+      const path=new URL(url).pathname.replace('/api/v4/','');
+      if (path==='users/login') return Response.json({id:botId},{headers:{Token:'session'}});
+      if (path==='teams/name/osai') return Response.json({id:'osai-team',name:'osai',delete_at:0});
+      if (path==='users/ids') {
+        const ids=JSON.parse(opts.body);
+        return Response.json(ids.map(u=>usersById.get(u)).filter(Boolean));
+      }
+      if (path===`channels/${room.id}/posts`) return Response.json({posts:channelPosts});
+      if (c.root && path===`posts/${c.root}/thread`) return Response.json({posts:threadPosts});
+      const pm=path.match(/^posts\/([a-z0-9]{26})$/);
+      if (pm) return postsById.has(pm[1]) ? Response.json(postsById.get(pm[1])) : new Response(null,{status:404});
+      const cm=path.match(/^channels\/([a-z0-9]{26})$/);
+      if (cm) return channelsById.has(cm[1]) ? Response.json(channelsById.get(cm[1])) : new Response(null,{status:404});
+      assert.equal(path,'posts',c.case);
+      posted.push(JSON.parse(opts.body));
+      return Response.json({});
+    };
+
+    const site=factbot('fixture',botId,baseBySlug.get('web').id,baseBySlug.get('town-square').id,baseBySlug.get('off-topic').id);
+    await site.login();
+    site.me=botId;
+    await responder(answerPublic,'factbot')(site,{
+      id:c.id,room:room.id,root:c.root??'',user:askerId,time,text:c.question,
+    });
+
+    const expectedQuestion=c.question.replace(/(?<![\w@.])@factbot(?![\w-]|\.[\w])/i,'').trim();
+    assert.equal(packet?.messages.at(-1).content,expectedQuestion,c.case);
+    const {date,background}=JSON.parse(packet.messages[1].content);
+    assert.equal(date,c.timestamp,c.case);
+    assert.equal(background.asker,'@'+c.author.toLowerCase(),c.case);
+    assert.deepEqual(background.channel,(c.channelHistory??[]).map(p=>({
+      speaker:'@'+p.author.toLowerCase(),time:new Date(Date.parse(p.timestamp)).toISOString(),text:p.text.slice(0,1200),
+    })),c.case);
+    assert.deepEqual(background.thread,(c.thread??[]).map(p=>({
+      speaker:'@'+p.author.toLowerCase(),time:new Date(Date.parse(p.timestamp)).toISOString(),text:p.text.slice(0,1200),
+    })),c.case);
+    if ((c.linkedPosts??[]).length) {
+      assert.deepEqual(background.linkedPosts,c.linkedPosts.map(lp=>({
+        url:lp.url,
+        channel:lp.channelName,
+        speaker:'@'+lp.author.toLowerCase(),
+        time:new Date(Date.parse(lp.timestamp)).toISOString(),
+        text:lp.text.slice(0,2400),
+        ...(lp.threadRoot?{threadRoot:{
+          speaker:'@'+lp.threadRoot.author.toLowerCase(),
+          time:new Date(Date.parse(lp.threadRoot.timestamp)).toISOString(),
+          text:lp.threadRoot.text.slice(0,1200),
+        }}:{}),
+      })),c.case);
+    } else {
+      assert.equal(background.linkedPosts,undefined,c.case);
+    }
+    assert.equal(posted.length,1,c.case);
+    assert.equal(posted[0].channel_id,room.id,c.case);
+    assert.equal(posted[0].root_id,c.root??undefined,c.case);
+    assert.equal(posted[0].message,c.reference.reply,c.case);
+  }
+});
+
 test('factbot resolves public OSAI permalinks safely into KB and answer context while blocking private, DM and foreign posts',async t=>{
   const id=ch=>ch.repeat(26);
   const bot=id('u'), web=id('w'), general=id('g'), offTopic=id('o'), legals=id('l');

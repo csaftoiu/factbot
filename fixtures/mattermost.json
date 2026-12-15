@@ -1,0 +1,42 @@
+[
+  {
+    "case": "001",
+    "name": "linked-mattermost-permalink-what-is-this",
+    "team": "osai",
+    "channel": {
+      "slug": "town-square",
+      "name": "General"
+    },
+    "id": "mmcase00100000000000000001",
+    "root": null,
+    "author": "claudiu-s",
+    "timestamp": "2026-12-15T22:28:53.000Z",
+    "question": "@factbot what is this https://chat.rockylinux.org/osai/pl/renkfbr4w3fp9dyh7b7dpfjcmr ?",
+    "channelHistory": [
+      {
+        "id": "renkfbr4w3fp9dyh7b7dpfjcmr",
+        "author": "esr",
+        "timestamp": "2026-12-15T21:37:45.482Z",
+        "text": "https://openintelligence.foundation/protect-open-models/\n\nI have signed this.\n"
+      }
+    ],
+    "thread": [],
+    "linkedPosts": [
+      {
+        "id": "renkfbr4w3fp9dyh7b7dpfjcmr",
+        "url": "https://chat.rockylinux.org/osai/pl/renkfbr4w3fp9dyh7b7dpfjcmr",
+        "team": "osai",
+        "channelSlug": "town-square",
+        "channelName": "General",
+        "author": "esr",
+        "timestamp": "2026-12-15T21:37:45.482Z",
+        "text": "https://openintelligence.foundation/protect-open-models/\n\nI have signed this.\n"
+      }
+    ],
+    "reference": {
+      "commit": "744c116db1bcb90a4b84aabdc43fd8e842d21a90",
+      "reply": "That's @esr's post linking the Open Intelligence Foundation's [open letter and petition to Congress](https://openintelligence.foundation/protect-open-models/), which he says he signed. It urges rejecting the [TRACE Act (H.R. 11301)](https://www.congress.gov/bill/119th-congress/house-bill/11301), introduced Dec 9 by Gottheimer and Moolenaar, which would make US platforms collect downloaders' name, country, verified email and phone — and uploaders' government ID — for foreign-origin models.",
+      "notes": "Historical answer from a live dry run on 744c116 (not a truth label). Future live replays should resolve the linked Mattermost post and explain what the linked petition actually is (the Open Intelligence Foundation's Protect Open Models petition against H.R. 11301 TRACE Act that @esr says he signed), rather than saying the permalink is login-gated or merely describing it as a chat post."
+    }
+  }
+]
