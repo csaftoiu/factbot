@@ -70,6 +70,7 @@ export function createKbLookup(sources, complete, getTurn) {
     const meta = {
       turnId: turn?.turnId ?? null,
       mode: turn?.mode ?? 'kb',
+      tool: Boolean(turn?.tool),
       inThread: turn?.inThread ?? thread.length > 0,
       catalogCount: sources.length,
     };

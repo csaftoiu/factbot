@@ -66,9 +66,14 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
       return;
     }
     active++;
+    const perfStart = performance.now();
     const {reset, invalidReset, question, tool} = parseQuestion(msg.text);
     const budget = tool ? turnBudget(toolMs) : undefined;
+    const turnId = randomUUID();
     let clearEyes;
+    let turnMeta;
+    let turnOutcome = 'ok';
+    let delivered = false;
     try {
       if (!await site.isTrialDM(msg,budget?.signal)) return;
       if (count >= 30) return;
@@ -84,12 +89,13 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
         await site.post(msg, 'Use "reset main" or "reset kb".');
         return;
       }
-      if (tool) clearEyes = progressReaction(site, msg, eyesMs-(Date.now()-now));
+      if (tool) clearEyes = progressReaction(site, msg, eyesMs-(Date.now()-now), {turnId, startedAt: perfStart});
       let reply;
       if (!question) reply = 'Send a question, or use "reset main" or "reset kb".';
       else if (question.length > 6000) reply = 'Please shorten the question to 6,000 characters.';
       else {
-        const turn = {turnId: randomUUID(), mode: resetState.mode, ...(tool ? {tool: true} : {}), inThread: Boolean(msg.root)};
+        const turn = {turnId, mode: resetState.mode, ...(tool ? {tool: true} : {}), inThread: Boolean(msg.root)};
+        turnMeta = turn;
         let aborted = false;
         await privateTurn.run(turn, async () => {
           let thread = [];
@@ -105,7 +111,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
                 isReset: text => Boolean(parseQuestion(text).reset),
                 signal: budget?.signal,
               });
-              if (!history || !await site.isTrialDM(msg, budget?.signal)) { aborted = true; return; }
+              if (!history || !await site.isTrialDM(msg, budget?.signal)) { aborted = true; turnOutcome = 'aborted'; return; }
               for (const p of [...history.recent, ...history.thread]) {
                 if (p.user === msg.user && p.time >= resetFloor && (!Number.isSafeInteger(msg.time) || p.time <= msg.time)) {
                   const cmd = parseQuestion(p.text).reset;
@@ -129,7 +135,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
             try {
               budget?.check();
               const history = await site.trialThread(msg, budget?.signal);
-              if (!history || !await site.isTrialDM(msg, budget?.signal)) { aborted = true; return; }
+              if (!history || !await site.isTrialDM(msg, budget?.signal)) { aborted = true; turnOutcome = 'aborted'; return; }
               const posts = [history.root, ...history.replies].filter(p =>
                 (!Number.isSafeInteger(p?.time) || p.time > activeReset.time) &&
                 p?.id !== activeReset.id && !isControlPost(p, site.me, msg.user));
@@ -155,8 +161,10 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
               console.warn('factbot private lookup', JSON.stringify({
                 ...turn, outcome: budget?.signal.aborted ? 'aborted' : 'error'
               }));
-              if (!budget?.signal.aborted)
+              if (!budget?.signal.aborted) {
+                turnOutcome = 'lookup_error';
                 reply = 'I couldn’t look up OSAI Defense sources. Try again, or send “reset main”.';
+              }
             }
           }
           if (!reply) {
@@ -169,6 +177,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
                     ? await generate(question, thread, channel, 'factbot', sources, {budget})
                     : await generate(question, thread, channel, 'factbot', sources));
             } catch (error) {
+              turnOutcome = error.name === 'SourceReadError' ? 'source_budget_exceeded' : 'answer_error';
               reply = error.name === 'SourceReadError'
                 ? 'I couldn’t read the complete source documents. Try again, or send “reset main”.'
                 : 'I couldn’t get a complete answer from DeepSeek. Please try again.';
@@ -177,11 +186,26 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
         });
         if (aborted) return;
       }
-      if (await site.isTrialDM(msg)) await site.post(msg, reply);
+      if (await site.isTrialDM(msg)) {
+        await site.post(msg, reply);
+        delivered = true;
+      }
     } finally {
       budget?.close();
       active--;
       await clearEyes?.();
+      if (tool && turnMeta) {
+        const log = turnOutcome === 'ok' ? console.log : console.warn;
+        log('factbot tool turn', JSON.stringify({
+          turnId,
+          mode: turnMeta.mode,
+          inThread: turnMeta.inThread,
+          outcome: turnOutcome,
+          delivered,
+          eyesAdded: Boolean(clearEyes?.state?.added),
+          elapsedMs: Math.round(performance.now() - perfStart),
+        }));
+      }
     }
   };
 }
