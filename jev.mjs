@@ -12,15 +12,16 @@ const LEVELS = ['not relevant whatsoever', 'probably not relevant', 'may or may 
   'very likely relevant', 'essential and indispensable'];
 
 export function loadCorpus(path) {
-  const sources = JSON.parse(readFileSync(path, 'utf8'));
-  if (!Array.isArray(sources) || !sources.length || sources.length > 200)
+  const {version, documents: sources} = JSON.parse(readFileSync(path, 'utf8'));
+  if (version !== 2 || !Array.isArray(sources) || !sources.length || sources.length > 200)
     throw new Error('Invalid corpus size');
   const urls = new Set();
-  for (const {url, title, description, excerpt} of sources) {
+  for (const {url, title, description, body} of sources) {
     const canonical = new URL(url);
     if (!['https://osaidefense.org', 'https://forum.osaidefense.org'].includes(canonical.origin) ||
         canonical.username || canonical.password || canonical.search || canonical.hash || canonical.href !== url ||
-        urls.has(url) || ![[title, 240], [description, 600], [excerpt, 2400]].every(([value, max]) =>
+        urls.has(url) || typeof body !== 'string' || !body.trim() ||
+        ![[title, 240], [description, 600]].every(([value, max]) =>
           typeof value === 'string' && value.trim() && value.length <= max))
       throw new Error('Invalid corpus entry');
     urls.add(url);
@@ -94,5 +95,5 @@ export async function rankSources(question, sources, key, recordUsage) {
 
 export function relevantSources(ranked) {
   return ranked.filter(({level}) => level > CUT).slice(0, TOP)
-    .map(({source: {url, title, excerpt}}) => ({url, title, excerpt}));
+    .map(({source}) => source);
 }

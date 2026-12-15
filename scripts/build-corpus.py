@@ -140,44 +140,111 @@ class AuthoredText(HTMLParser):
                 break
 
 
-def excerpt(blocks):
-    # Keep substantive late policy sections before filling the budget from the lead.
-    headings = re.compile(
-        r'position|argument|principle|takeaway|what .* (do|means|believes)|why|example|prediction|correct|moderation|first post|curation|voting', re.I)
-    position = re.compile(r'^(?:(?:OSAI Defense|Our) )?Position(?:[ .:]|$)', re.I)
-    explicit, priority, remaining = [], [], []
-    section = False
-    for i, (tag, text) in enumerate(blocks):
-        if tag in ('h2', 'h3', 'h4'):
-            section = bool(headings.search(text))
-        if text.isdecimal() or text in ('Loading…', 'Loading...'):
-            continue
-        if tag == 'p' and (position.search(text) or text.startswith('Progress: ')):
-            explicit.append((i, text))
-        else:
-            (priority if section else remaining).append((i, text))
-    chosen = {}
-    seen = set()
-    used = 0
-    for i, text in explicit + remaining[:2] + priority + remaining[2:]:
-        text = bounded(text, 480)
-        if text not in seen and used + len(text) + 2 <= 2400:
-            chosen[i] = text
-            seen.add(text)
-            used += len(text) + 2
-    passage = []
-    section_has_body = False
-    for i in reversed(range(len(blocks))):
-        tag = blocks[i][0]
-        if tag in ('h2', 'h3', 'h4'):
-            if section_has_body and i in chosen:
-                passage.append(chosen[i])
-            section_has_body = False
-        elif i in chosen:
-            passage.append(chosen[i])
-            section_has_body = True
-    return '\n\n'.join(reversed(passage))
+def astro_value(encoded):
+    kind, value = encoded
+    if kind == 1:
+        return [astro_value(item) for item in value]
+    if kind == 0:
+        return {key: astro_value(item) for key, item in value.items()} if isinstance(value, dict) else value
+    raise ValueError(f'Unsupported Astro content type: {kind}')
 
+
+class DocumentText(HTMLParser):
+    """Render a complete authored body as plain text in source order."""
+    replaced = {'Explainers','StoryExplorer','ActionKit','PolicyTracker','AllLegislation'}
+    widgets_to_skip = {'Forms','Influence','RepLookup','StateMap','EcosystemVisual'}
+    skip = {'button', 'footer', 'form', 'nav', 'noscript', 'script', 'style', 'svg', 'template'}
+    blocks = {'address', 'article', 'blockquote', 'caption', 'dd', 'div', 'dl', 'dt', 'figcaption', 'figure',
+              'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'li', 'main', 'ol', 'p', 'pre', 'section',
+              'summary', 'table', 'tbody', 'thead', 'tr', 'ul'}
+
+    def __init__(self, html, main_only):
+        super().__init__(convert_charrefs=True)
+        self.stack = []
+        self.parts = []
+        self.widgets = []
+        self.main_only = main_only
+        self.feed(html)
+        self.close()
+
+    def visible(self):
+        return not any(hidden for _, hidden in self.stack) and (
+            not self.main_only or any(tag == 'main' for tag, _ in self.stack))
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = set((attrs.get('class') or '').split())
+        hidden = ('hidden' in attrs or attrs.get('aria-hidden') == 'true' or tag in self.skip or
+                  bool(classes.intersection({'bh-official', 'progress'})))
+        if self.visible() and 'progress' in classes and (attrs.get('aria-label') or '').startswith('Progress: '):
+            self.parts.extend(('\n', attrs['aria-label'], '\n'))
+        if self.visible() and tag == 'astro-island':
+            component = (attrs.get('component-url') or '').split('/')[-1].split('.')[0]
+            if component in self.replaced:
+                self.widgets.append((component, json.loads(attrs.get('props', '{}'))))
+            hidden = hidden or component in self.replaced or component in self.widgets_to_skip
+        if tag not in VOID:
+            self.stack.append((tag, hidden))
+        if not self.visible() or hidden:
+            return
+        if tag in self.blocks or tag == 'br':
+            self.parts.append('\n')
+        if tag == 'li':
+            self.parts.append('- ')
+        if tag in ('td','th'):
+            self.parts.append(' | ')
+        if tag == 'img' and attrs.get('alt'):
+            self.parts.append(attrs['alt'])
+        if 'claim' in classes:
+            self.parts.append(' ')
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack)-1, -1, -1):
+            if self.stack[i][0] == tag:
+                if self.visible() and tag in self.blocks:
+                    self.parts.append('\n')
+                if self.visible() and tag == 'span':
+                    self.parts.append(' ')
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data):
+        if self.visible():
+            self.parts.append(data)
+
+    def text(self):
+        lines = [clean(line).removeprefix('| ').strip() for line in ''.join(self.parts).splitlines()]
+        body = [line for line in lines if line and line!='-' and not re.fullmatch(r'Loading(?: [^.…]+)?[.…]+', line)]
+        for component, encoded in self.widgets:
+            props = {key: astro_value(value) for key, value in encoded.items()}
+            if component == 'Explainers':
+                for item in props['items']:
+                    body.extend((item['q'], item['short']))
+                    body.extend(f"{claim['kind']}: {claim['text']}" for claim in item['plain'])
+                    if item.get('technical'):
+                        body.append(item['technical'])
+                    body.extend(source['label'] for source in item.get('sources', []))
+            elif component == 'StoryExplorer':
+                for story in props['stories']:
+                    body.extend((f"{story['name']} — {story['role']}",story['sector'],story['setting']))
+                    for key in ('wants','open','closed'):
+                        value = story[key]
+                        body.extend([value] if isinstance(value,str) else value)
+            elif component == 'ActionKit':
+                body.extend(props[key] for key in ('label','subject','text','body') if key in props)
+            elif component == 'AllLegislation':
+                body.extend(label.replace('|', ' | ') for label in props['curated'])
+            else:
+                items = props['items']
+                if 'limit' in props:
+                    items = items[:props['limit']]
+                for item in items:
+                    fields = ('jurisdictionLabel','number','title','statusLabel','sponsors','introducedDate','verifiedAt')
+                    body.append(' | '.join(item[key] for key in fields if item.get(key)))
+                    if action := item.get('latestAction'):
+                        body.append(f"Latest action: {action['date']} — {action['text']}")
+                    body.extend(item[key] for key in ('summary','position') if item.get(key))
+        return '\n\n'.join(body)
 
 
 def topic_description(lead, blocks):
@@ -198,7 +265,7 @@ def entry(url, title, description, body):
         raise ValueError(f'Missing source content: {url}')
     description = DESCRIPTIONS.get(url, description)
     return {'url': url, 'title': bounded(title, 240),
-            'description': bounded(description, 600), 'excerpt': body}
+            'description': bounded(description, 600), 'body': body}
 
 
 def sitemap(url, element):
@@ -206,22 +273,21 @@ def sitemap(url, element):
 
 
 def site_page(url):
-    page = AuthoredText(get(url), main_only=True)
+    html = get(url)
+    page = AuthoredText(html, main_only=True)
+    body = DocumentText(html, main_only=True).text()
     lead = page.description or page.title
     path = urlsplit(url).path
     if page.faqs:
         if len(page.faqs) != 10:
             raise ValueError(f'Unexpected explainer FAQ count: {url}')
         description = topic_description(lead, [('h2', question) for question, _ in page.faqs])
-        body = '\n\n'.join(f'{question} {bounded(short, 155)}' for question, short in page.faqs)
         return entry(url, page.title, description, body)
     if page.bill_id:
         jurisdiction = page.blocks[0][1].split(' · ')[0]
         lead = f"{page.title} ({jurisdiction} {page.bill_id}). {lead}"
     description = lead if path.startswith('/policy-tracker/') else topic_description(lead, page.blocks)
-    if page.bill_id:
-        page.blocks.insert(0, ('p', page.bill_id))
-    return entry(url, page.title, description, excerpt(page.blocks))
+    return entry(url, page.title, description, body)
 
 
 
@@ -254,11 +320,8 @@ def forum_page(url_id):
             raise ValueError(f'Noncanonical forum post: {url}')
     (body,) = records(html, page['contents']['$ref'], 'Revision')
     parsed = AuthoredText(body['html'], main_only=False)
-    passage = excerpt(parsed.blocks)
-    if kind == 'Sequence':
-        passage = bounded(body['plaintextDescription'], 600)
-    # The opening paragraphs are author-written topic descriptions, with quoted
-    # blocks and page furniture already removed by AuthoredText.
+    passage = DocumentText(body['html'], main_only=False).text()
+    # Keep the existing tuned pointer text while expanding the body separately.
     description = ' '.join(text for tag, text in parsed.blocks[:4] if tag == 'p')
     return entry(url, page['title'], topic_description(description or page['title'], parsed.blocks), passage)
 
@@ -286,6 +349,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     main, forum = build()
     with args.output.open('x') as out:
-        json.dump(main+forum, out, ensure_ascii=False, indent=2)
+        json.dump({'version': 2, 'documents': main+forum}, out, ensure_ascii=False, indent=2)
         out.write('\n')
     print(f'{len(main)} main site pages, {len(forum)} verified forum pages')

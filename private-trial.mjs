@@ -65,8 +65,10 @@ export function privateResponder(generate, lookup) {
             reply = main
               ? await generate(question, thread, [], 'factbot')
               : await generate(question, thread, [], 'factbot', sources);
-          } catch {
-            reply = 'I couldn’t get a complete answer from DeepSeek. Please try again.';
+          } catch (error) {
+            reply = error.name === 'SourceReadError'
+              ? 'I couldn’t read the complete source documents. Try again, or prefix your question with “main”.'
+              : 'I couldn’t get a complete answer from DeepSeek. Please try again.';
           }
         }
       }
