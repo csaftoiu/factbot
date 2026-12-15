@@ -54,6 +54,8 @@ export function factbot(password,userId,webId,generalId,trial) {
 function mmAdapter(origin,headers,scope) {
   const api=client(origin,'/api/v4/',headers);
   const parse = p=>({id:p.id,room:p.channel_id,root:p.root_id,user:p.user_id,time:p.create_at,text:p.message});
+  const postValues = posts=>Array.isArray(posts) ? posts : Object.values(posts??{});
+  const byTime = (a,b)=>a.create_at-b.create_at || a.id.localeCompare(b.id);
   return {
     name:'mattermost', url:origin.replace(/^http/,'ws')+'/api/v4/websocket',
     open(send) { this.me=undefined; send({seq:1,action:'authentication_challenge',data:{token:headers.Authorization.slice(7)}}); },
@@ -124,6 +126,63 @@ function mmAdapter(origin,headers,scope) {
         .sort((a,b)=>a[1].create_at-b[1].create_at || a[0].localeCompare(b[0]))
         .map(([,p])=>parse(p));
       return {root:parse(root),replies};
+    },
+    async trialHistory(m,{floorTime=0,isReset,signal}={}) {
+      if (!scope?.trial || this.me!==scope.userId || m.user!==scope.trial.userId ||
+          !mmId.test(m.id) || !mmId.test(m.room) || (m.root && !mmId.test(m.root)) ||
+          !Number.isSafeInteger(m.time)) return null;
+      const valid=p=>p && mmId.test(p.id) && p.id!==m.id && p.channel_id===m.room &&
+        (p.user_id===scope.userId || p.user_id===scope.trial.userId) &&
+        Number.isSafeInteger(p.create_at) && p.create_at>0 && p.create_at<=m.time &&
+        (!p.edit_at || p.edit_at<=m.time) && typeof p.message==='string' &&
+        !p.delete_at && !p.type && !p.props?.from_webhook && !p.props?.from_bot;
+      const [firstPage,threadData]=await Promise.all([
+        api('channels/'+m.room+'/posts?per_page=100&before='+m.id,undefined,{signal}),
+        m.root ? api('posts/'+m.root+'/thread',undefined,{signal}) : null,
+      ]);
+      let thread=[];
+      if (m.root) {
+        const rawMap=Array.isArray(threadData?.posts)
+          ? Object.fromEntries(threadData.posts.filter(p=>p?.id).map(p=>[p.id,p]))
+          : (threadData?.posts??{});
+        const root=rawMap[m.root];
+        if (!valid(root) || root.id!==m.root || root.root_id) return null;
+        thread=[
+          root,
+          ...Object.entries(rawMap)
+            .filter(([id,p])=>id===p?.id && id!==root.id && valid(p) && p.root_id===root.id &&
+              p.create_at>=root.create_at && p.message)
+            .map(([,p])=>p),
+        ].sort(byTime).map(parse);
+      }
+      const seenIds=new Set();
+      const collected=[];
+      const ingest=rawPosts=>{
+        const batch=[];
+        for (const p of postValues(rawPosts)) {
+          if (valid(p) && !seenIds.has(p.id)) {
+            seenIds.add(p.id);
+            collected.push(p);
+            batch.push(p);
+          }
+        }
+        return batch;
+      };
+      let lastRaw=postValues(firstPage?.posts);
+      ingest(lastRaw);
+      const foundReset=()=>isReset && collected.some(p=>p.user_id===scope.trial.userId &&
+        p.create_at>=floorTime && isReset(p.message));
+      for (let page=1; page<5 && lastRaw.length>=100 && !foundReset(); page++) {
+        const validBatch=lastRaw.filter(p=>p && mmId.test(p.id) && Number.isSafeInteger(p.create_at));
+        if (!validBatch.length) break;
+        const oldest=validBatch.reduce((min,p)=>p.create_at<min.create_at ||
+          (p.create_at===min.create_at && p.id<min.id) ? p : min);
+        if (oldest.create_at<=floorTime) break;
+        const nextPage=await api('channels/'+m.room+'/posts?per_page=100&before='+oldest.id,undefined,{signal});
+        lastRaw=postValues(nextPage?.posts);
+        if (!ingest(lastRaw).length) break;
+      }
+      return {recent:collected.sort(byTime).map(parse),thread};
     },
     async isPublic(id) {
       if (scope && !scope.channels.has(id)) return false;

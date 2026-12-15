@@ -1,67 +1,42 @@
 #!/usr/bin/env python3
-"""Build a public OSAI Defense corpus snapshot. No login, API keys, or writes to either site."""
+"""Build a public OSAI Defense KB corpus snapshot (v3) with Haiku catalog + summary excerpts."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import re
+import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import build_opener, HTTPRedirectHandler, Request
+from urllib.request import build_opener, HTTPRedirectHandler, Request, urlopen
 import xml.etree.ElementTree as ET
 
 SITE = 'https://osaidefense.org'
 FORUM = 'https://forum.osaidefense.org'
 AUTHOR = 'vXCm7vgSf3GDaDWWT'
+HAIKU_MODEL = 'anthropic/claude-haiku-5.5'
+OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 EXTRA = {'/contact': 'cYEQxat2obAdbwE9m', '/terms': 'DaHS7tzGMKv5HMAZ6',
          '/privacy': 'bp26TwyFcZqgfs4JF', '/sequences/JxGZZpkSWwgQpKr4L': 'JxGZZpkSWwgQpKr4L'}
 SKIP = {'aside', 'blockquote', 'button', 'cite', 'code', 'figcaption', 'figure', 'footer',
         'form', 'nav', 'noscript', 'pre', 'q', 'script', 'style', 'svg', 'table'}
 BLOCK = {'h1', 'h2', 'h3', 'h4', 'li', 'p', 'dt', 'dd', 'summary'}
-# Authored page descriptions that name the situations where the page matters.
-# Keep these concise and review against the source when rebuilding.
-DESCRIPTIONS = {
-    SITE+'/': (
-        'Homepage case for openness when weighing the dangers and social harms of AI development. '
-        'Argues AI should not spy, lie, or sabotage work and that control by closed remote providers '
-        'creates these risks. As AI becomes basic infrastructure, a few firms can dictate prices '
-        'and rules; open source offers scrutiny and lets people download and build independently. '
-        'Connects safety and security concerns, audits and misuse to the debate about who should '
-        'control AI development and which rules to adopt.'
-    ),
-    SITE+'/why-open-ai/': (
-        'Case for open AI despite safety concerns. Supports sensible, evidence-based safety policy '
-        'and proportionate regulation small developers can follow. Explains dangers of concentrated '
-        'control by closed providers or captured regulators: lock-in, higher prices, and permission '
-        'to innovate. Running open models locally can protect sensitive customer data, help small '
-        'businesses avoid vendor dependence, and spread scrutiny and bargaining power.'
-    ),
-    SITE+'/campaigns/stop-the-trace-act/': (
-        'OSAI Defense’s position opposing the TRACE Act, H.R. 11301, as written: Congress '
-        'should not require government ID to upload or share covered open AI models or '
-        'force downloaders to register personal details. Addresses foreign-model risks, '
-        'anonymous research, and harm to small hosts and independent developers.'
-    ),
-    SITE+'/principles/': (
-        'Eight principles for deciding whether and how to regulate AI development when AI can be '
-        'dangerous or socially harmful. Supports evidence-based safety measures aimed at demonstrated '
-        'harms and harmful conduct, while protecting publishing and sharing open model weights. '
-        'Scale obligations to actual risk and resources, protect volunteer maintainers and small '
-        'developers, and prevent regulatory capture by dominant AI companies.'
-    ),
-    SITE+'/campaigns/protect-open-source-in-the-states/': (
-        'State campaign to protect open-weight sharing, volunteer developers and independent '
-        'open-source maintainers from disproportionate obligations and liability designed '
-        'for commercial AI companies.'
-    ),
-    FORUM+'/posts/GYXPEWLm3qDfE2BBG/eight-principles-for-ai-policy': (
-        'OSAI Defense’s eight official AI policy principles. When weighing AI safety obligations, '
-        'protect individual and open-source developers, scale duties to risk and resources, '
-        'and keep rulemaking open to independent experts and smaller developers.'
-    ),
-}
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta',
         'param', 'source', 'track', 'wbr'}
+
+HAIKU_SYSTEM = (
+    'You summarize one OSAI Defense document for a retrieval catalog. '
+    'Use ONLY facts and arguments stated in the supplied document URL, title, and body; never invent facts. '
+    'Return strict JSON with exactly two string fields: "catalog" and "excerpt".\n'
+    '- "catalog" (max 180 chars): concise index label naming page type, exact subject/jurisdiction/bill number + status '
+    '(enacted, vetoed, pending, failed, or tracked count if applicable), and the questions this page helps answer.\n'
+    '- "excerpt" (max 460 chars for substantive pages; max 200 chars if body is under 900 chars): dense summary excerpt '
+    'capturing the concrete claims, warnings, definitions (e.g. OSI Open Source AI Definition vs open weights), '
+    'principles, specific legal duties (distinguishing uploaders, downloaders, hosts, volunteer maintainers, and '
+    'commercial deployers when mentioned), and named examples or numbers.'
+)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -74,7 +49,7 @@ def get(url):
     if f'{parsed.scheme}://{parsed.netloc}' not in (SITE, FORUM) or parsed.query or parsed.fragment:
         raise ValueError(f'Unexpected URL {url}')
     with build_opener(NoRedirect()).open(Request(url, headers={
-        'User-Agent': 'Factbot-public-corpus/1.0',
+        'User-Agent': 'Factbot-public-corpus/3.0',
     }), timeout=20) as response:
         raw = response.read(8_000_001)
     if len(raw) > 8_000_000:
@@ -162,8 +137,8 @@ def astro_value(encoded):
 
 class DocumentText(HTMLParser):
     """Render a complete authored body as plain text in source order."""
-    replaced = {'Explainers','StoryExplorer','ActionKit','PolicyTracker','AllLegislation'}
-    widgets_to_skip = {'Forms','Influence','RepLookup','StateMap','EcosystemVisual'}
+    replaced = {'Explainers', 'StoryExplorer', 'ActionKit', 'PolicyTracker', 'AllLegislation'}
+    widgets_to_skip = {'Forms', 'Influence', 'RepLookup', 'StateMap', 'EcosystemVisual'}
     skip = {'button', 'footer', 'form', 'nav', 'noscript', 'script', 'style', 'svg', 'template'}
     blocks = {'address', 'article', 'blockquote', 'caption', 'dd', 'div', 'dl', 'dt', 'figcaption', 'figure',
               'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'li', 'main', 'ol', 'p', 'pre', 'section',
@@ -202,7 +177,7 @@ class DocumentText(HTMLParser):
             self.parts.append('\n')
         if tag == 'li':
             self.parts.append('- ')
-        if tag in ('td','th'):
+        if tag in ('td', 'th'):
             self.parts.append(' | ')
         if tag == 'img' and attrs.get('alt'):
             self.parts.append(attrs['alt'])
@@ -225,7 +200,7 @@ class DocumentText(HTMLParser):
 
     def text(self):
         lines = [clean(line).removeprefix('| ').strip() for line in ''.join(self.parts).splitlines()]
-        body = [line for line in lines if line and line!='-' and not re.fullmatch(r'Loading(?: [^.…]+)?[.…]+', line)]
+        body = [line for line in lines if line and line != '-' and not re.fullmatch(r'Loading(?: [^.…]+)?[.…]+', line)]
         for component, encoded in self.widgets:
             props = {key: astro_value(value) for key, value in encoded.items()}
             if component == 'Explainers':
@@ -237,12 +212,12 @@ class DocumentText(HTMLParser):
                     body.extend(source['label'] for source in item.get('sources', []))
             elif component == 'StoryExplorer':
                 for story in props['stories']:
-                    body.extend((f"{story['name']} — {story['role']}",story['sector'],story['setting']))
-                    for key in ('wants','open','closed'):
+                    body.extend((f"{story['name']} — {story['role']}", story['sector'], story['setting']))
+                    for key in ('wants', 'open', 'closed'):
                         value = story[key]
-                        body.extend([value] if isinstance(value,str) else value)
+                        body.extend([value] if isinstance(value, str) else value)
             elif component == 'ActionKit':
-                body.extend(props[key] for key in ('label','subject','text','body') if key in props)
+                body.extend(props[key] for key in ('label', 'subject', 'text', 'body') if key in props)
             elif component == 'AllLegislation':
                 body.extend(label.replace('|', ' | ') for label in props['curated'])
             else:
@@ -250,33 +225,18 @@ class DocumentText(HTMLParser):
                 if 'limit' in props:
                     items = items[:props['limit']]
                 for item in items:
-                    fields = ('jurisdictionLabel','number','title','statusLabel','sponsors','introducedDate','verifiedAt')
+                    fields = ('jurisdictionLabel', 'number', 'title', 'statusLabel', 'sponsors', 'introducedDate', 'verifiedAt')
                     body.append(' | '.join(item[key] for key in fields if item.get(key)))
                     if action := item.get('latestAction'):
                         body.append(f"Latest action: {action['date']} — {action['text']}")
-                    body.extend(item[key] for key in ('summary','position') if item.get(key))
+                    body.extend(item[key] for key in ('summary', 'position') if item.get(key))
         return '\n\n'.join(body)
 
 
-def topic_description(lead, blocks):
-    headings = [text for tag, text in blocks if tag in ('h2', 'h3', 'h4', 'summary')
-                and len(text) <= 120 and not text.startswith(('Your voice matters', 'Now you know'))]
-    questions = []
-    for tag, text in blocks:
-        if tag in ('p', 'li', 'summary'):
-            first = re.match(r'^([^.!?]{8,115}\?)', text)
-            if first:
-                questions.append(first[1])
-    topics = '; '.join(dict.fromkeys(questions + headings))
-    return ' '.join(filter(None, (bounded(lead, 300), topics)))
-
-
-def entry(url, title, description, body):
-    if not all((title, description, body)):
+def raw_entry(url, title, body):
+    if not all((title, body)):
         raise ValueError(f'Missing source content: {url}')
-    description = DESCRIPTIONS.get(url, description)
-    return {'url': url, 'title': bounded(title, 240),
-            'description': bounded(description, 600), 'body': body}
+    return {'url': url, 'title': bounded(title, 240), 'body': body}
 
 
 def sitemap(url, element):
@@ -287,19 +247,7 @@ def site_page(url):
     html = get(url)
     page = AuthoredText(html, main_only=True)
     body = DocumentText(html, main_only=True).text()
-    lead = page.description or page.title
-    path = urlsplit(url).path
-    if page.faqs:
-        if len(page.faqs) != 10:
-            raise ValueError(f'Unexpected explainer FAQ count: {url}')
-        description = topic_description(lead, [('h2', question) for question, _ in page.faqs])
-        return entry(url, page.title, description, body)
-    if page.bill_id:
-        jurisdiction = page.blocks[0][1].split(' · ')[0]
-        lead = f"{page.title} ({jurisdiction} {page.bill_id}). {lead}"
-    description = lead if path.startswith('/policy-tracker/') else topic_description(lead, page.blocks)
-    return entry(url, page.title, description, body)
-
+    return raw_entry(url, page.title, body)
 
 
 def records(html, key, kind):
@@ -330,14 +278,11 @@ def forum_page(url_id):
         if urlsplit(url).path != f"/posts/{ident}/{page['slug']}":
             raise ValueError(f'Noncanonical forum post: {url}')
     (body,) = records(html, page['contents']['$ref'], 'Revision')
-    parsed = AuthoredText(body['html'], main_only=False)
     passage = DocumentText(body['html'], main_only=False).text()
-    # Keep the existing tuned pointer text while expanding the body separately.
-    description = ' '.join(text for tag, text in parsed.blocks[:4] if tag == 'p')
-    return entry(url, page['title'], topic_description(description or page['title'], parsed.blocks), passage)
+    return raw_entry(url, page['title'], passage)
 
 
-def build():
+def scrape_documents():
     index = sitemap(SITE+'/sitemap-index.xml', 'sitemap')
     urls = sorted(set(url for index_url in index for url in sitemap(index_url, 'url')))
     posts = {}
@@ -351,15 +296,168 @@ def build():
         forum = [row for row in pool.map(forum_page, ((url, ident) for ident, url in sorted(posts.items()))) if row]
     if len(main) < 102 or len(forum) < 11:
         raise ValueError(f'Unexpected corpus shrinkage: {len(main)} main, {len(forum)} forum')
-    return main, forum
+    return main + forum
+
+
+def report_usage(router_home, router_key, account_id, model, ok, seconds, usage):
+    if not router_home or not router_key:
+        return
+    cached = (usage or {}).get('prompt_tokens_details', {}).get('cached_tokens') or 0
+    prompt_tokens = (usage or {}).get('prompt_tokens')
+    payload = {
+        'runtime': 'opencode',
+        'model': model,
+        'account_id': account_id,
+        'kind': 'corpus-haiku-excerpt',
+        'ok': ok,
+        'seconds': seconds,
+        'input_tokens': (prompt_tokens - cached) if prompt_tokens is not None else None,
+        'output_tokens': (usage or {}).get('completion_tokens'),
+        'cache_read_input_tokens': cached,
+        'cost_usd': (usage or {}).get('cost'),
+    }
+    req = Request(
+        router_home.rstrip('/') + '/used',
+        data=json.dumps(payload).encode('utf-8'),
+        headers={'Authorization': f'Bearer {router_key}', 'Content-Type': 'application/json'},
+        method='POST',
+    )
+    try:
+        with urlopen(req, timeout=5):
+            pass
+    except Exception:
+        pass
+
+
+def parse_json_object(raw):
+    text = raw.strip()
+    if text.startswith('```'):
+        text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text, flags=re.S).strip()
+    data = json.loads(text)
+    if not isinstance(data, dict) or set(data.keys()) != {'catalog', 'excerpt'}:
+        raise ValueError('Unexpected Haiku JSON keys')
+    catalog = bounded(str(data['catalog']), 240)
+    excerpt = bounded(str(data['excerpt']), 600)
+    if not catalog or not excerpt:
+        raise ValueError('Empty catalog or excerpt')
+    return catalog, excerpt
+
+
+def summarize_with_haiku(doc, api_key, model, router_home, router_key, account_id):
+    payload = {
+        'model': model,
+        'max_tokens': 1024,
+        'temperature': 0,
+        'reasoning': {'enabled': False},
+        'response_format': {
+            'type': 'json_schema',
+            'json_schema': {
+                'name': 'kb_catalog_entry',
+                'strict': True,
+                'schema': {
+                    'type': 'object',
+                    'additionalProperties': False,
+                    'required': ['catalog', 'excerpt'],
+                    'properties': {
+                        'catalog': {'type': 'string'},
+                        'excerpt': {'type': 'string'},
+                    },
+                },
+            },
+        },
+        'messages': [
+            {'role': 'system', 'content': HAIKU_SYSTEM},
+            {'role': 'user', 'content': json.dumps({
+                'url': doc['url'],
+                'title': doc['title'],
+                'body': doc['body'],
+            }, ensure_ascii=False)},
+        ],
+    }
+    body_bytes = json.dumps(payload).encode('utf-8')
+    for attempt in range(3):
+        start = time.monotonic()
+        usage = None
+        try:
+            req = Request(
+                OPENROUTER_URL,
+                data=body_bytes,
+                headers={
+                    'Authorization': f'Bearer {api_key}',
+                    'Content-Type': 'application/json',
+                },
+                method='POST',
+            )
+            with urlopen(req, timeout=45) as resp:
+                result = json.loads(resp.read().decode('utf-8'))
+            usage = result.get('usage') or {}
+            choice = (result.get('choices') or [{}])[0]
+            if choice.get('finish_reason') != 'stop':
+                raise ValueError(f"Unexpected finish_reason: {choice.get('finish_reason')}")
+            catalog, excerpt = parse_json_object(choice['message']['content'])
+            report_usage(router_home, router_key, account_id, model, True, time.monotonic() - start, usage)
+            return (
+                {'url': doc['url'], 'title': bounded(doc['title'], 240),
+                 'catalog': catalog, 'excerpt': excerpt, 'body': doc['body']},
+                float(usage.get('cost') or 0.0),
+                int(usage.get('prompt_tokens') or 0),
+                int(usage.get('completion_tokens') or 0),
+            )
+        except (HTTPError, URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError) as err:
+            report_usage(router_home, router_key, account_id, model, False, time.monotonic() - start, usage)
+            if attempt == 2:
+                raise RuntimeError(f"Haiku summary failed for {doc['url']}: {type(err).__name__}") from err
+            time.sleep(1.5 * (attempt + 1))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--from-corpus', type=Path, help='Read URLs, titles, and bodies from an existing corpus JSON')
+    parser.add_argument('--openrouter-key-file', type=Path, help='Path to OpenRouter API key file')
+    parser.add_argument('--model', default=HAIKU_MODEL)
+    parser.add_argument('--account-id', default='openrouter:factbot')
+    parser.add_argument('--workers', type=int, default=8)
+    args = parser.parse_args()
+
+    api_key = (
+        args.openrouter_key_file.read_text(encoding='utf-8').strip()
+        if args.openrouter_key_file
+        else os.environ.get('OPENROUTER_API_KEY', '').strip()
+    )
+    if not api_key:
+        raise SystemExit('Missing OpenRouter API key (--openrouter-key-file or OPENROUTER_API_KEY)')
+
+    router_home = os.environ.get('AGENT_ROUTER_HOME', '').strip()
+    router_key = os.environ.get('AGENT_ROUTER_HOME_KEY', '').strip()
+
+    if args.from_corpus:
+        loaded = json.loads(args.from_corpus.read_text(encoding='utf-8'))
+        raw_docs = [{'url': d['url'], 'title': d['title'], 'body': d['body']} for d in loaded['documents']]
+    else:
+        raw_docs = scrape_documents()
+
+    if len(raw_docs) < 113:
+        raise ValueError(f'Unexpected document count: {len(raw_docs)}')
+
+    def worker(doc):
+        return summarize_with_haiku(doc, api_key, args.model, router_home, router_key, args.account_id)
+
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        results = list(pool.map(worker, raw_docs))
+
+    documents = [row[0] for row in results]
+    total_cost = sum(row[1] for row in results)
+    in_tok = sum(row[2] for row in results)
+    out_tok = sum(row[3] for row in results)
+
+    with args.output.open('x', encoding='utf-8') as out:
+        json.dump({'version': 3, 'model': args.model, 'documents': documents}, out, ensure_ascii=False, indent=2)
+        out.write('\n')
+
+    print(f'{len(documents)} documents summarized with {args.model} '
+          f'(in={in_tok} tok, out={out_tok} tok, cost=${total_cost:.6f})')
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('output', type=Path)
-    args = parser.parse_args()
-    main, forum = build()
-    with args.output.open('x') as out:
-        json.dump({'version': 2, 'documents': main+forum}, out, ensure_ascii=False, indent=2)
-        out.write('\n')
-    print(f'{len(main)} main site pages, {len(forum)} verified forum pages')
+    main()

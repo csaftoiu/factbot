@@ -4,9 +4,10 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {readFileSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {answer} from './answer.mjs';
+import {answer, factbotComplete, privateTurn} from './answer.mjs';
+import {createKbLookup} from './kb.mjs';
 import {privateResponder, parseQuestion} from './private-trial.mjs';
-import {progressReaction, toolReply, turnBudget} from './tool-mode.mjs';
+import {progressReaction, toolInstruction, toolReply, turnBudget} from './tool-mode.mjs';
 
 const call={id:'python_1', type:'function', function:{
   name:'run_python', arguments:JSON.stringify({code:'print(42)'})
@@ -48,7 +49,7 @@ test('a late reaction POST is removed after delivery, while fast or unverified t
   assert.deepEqual(events,['delivered','add','remove']);
 });
 
-test('tool mode is standalone, uses ordinary DM sources and is never inherited from a root', async () => {
+test('tool mode is standalone, uses active branch sources and is never inherited from a root', async () => {
   const seen=[];
   let verified=false;
   const site={
@@ -57,18 +58,23 @@ test('tool mode is standalone, uses ordinary DM sources and is never inherited f
     trialThread:async()=>({root:{user:'owner',time:1,text:'tool original'}, replies:[]}),
     post:async()=>{}
   };
-  const respond=privateResponder(async (...args)=>{seen.push(args); return 'fine';},async()=>['Jev']);
-  const message=(id,text,root)=>({id,text,root,user:'owner'});
+  const respond=privateResponder(async (...args)=>{seen.push(args); return 'fine';},async()=>['KB']);
+  const message=(id,text,root,time=10)=>({id,text,root,time,user:'owner'});
   await respond(site,message('wrong','tool hidden'));
   assert.deepEqual(seen,[]);
   verified=true;
   await respond(site,message('tool','@factbot Tool compute'));
-  await respond(site,message('reply','continue','tool'));
+  await respond(site,message('reply','continue','tool',11));
+  await respond(site,message('reset','reset main',undefined,12));
+  await respond(site,message('maintool','tool compute main',undefined,13));
   assert.equal(seen[0][0],'compute');
-  assert.deepEqual(seen[0][4],['Jev']);
+  assert.deepEqual(seen[0][4],['KB']);
   assert.ok(seen[0][5].budget);
   assert.equal(seen[1][1][0].text,'tool original');
   assert.equal(seen[1].length,5);
+  assert.equal(seen[2][0],'compute main');
+  assert.equal(seen[2][4],undefined);
+  assert.ok(seen[2][5].budget);
   assert.equal(parseQuestion('toolbox').tool,undefined);
 });
 
@@ -135,6 +141,11 @@ test('Python adds only its feature instructions and deadline wrap uses no tools'
     const payload=JSON.parse(opts.body);
     calls.push({url,payload,authorization:opts.headers.Authorization});
     if (payload.response_format) {
+      const name=payload.response_format.json_schema.name;
+      if (name==='kb_relevance') {
+        if (stage==='gate') await delay(1000,undefined,{signal:opts.signal});
+        return Response.json({choices:[{...stop,message:{content:'{"relevant":true}'}}]});
+      }
       if (stage==='selection') await delay(1000,undefined,{signal:opts.signal});
       return Response.json({choices:[{...stop,message:{content:'{"ids":[1]}'}}]});
     }
@@ -142,16 +153,24 @@ test('Python adds only its feature instructions and deadline wrap uses no tools'
       choices:[{...stop,message:{content:'See example.com/help.'}}],usage:{prompt_tokens:7,completion_tokens:3,cost:0.01}
     });
   });
-  for (stage of ['lookup','selection','complete']) {
+  const corpus=[{
+    url:'https://osaidefense.org/',
+    title:'Fixture',
+    catalog:'Foundational overview',
+    excerpt:'Selection test',
+    body:'Full document',
+  }];
+  for (stage of ['gate','selection','complete']) {
     calls.length=0;
     const reply=[];
-    const respond=privateResponder(answer,async (question,signal)=>{
-      if (stage==='lookup') await delay(1000,undefined,{signal});
-      return [{title:'Fixture',description:'Selection test',body:'Full document'}];
-    },{toolMs:stage==='complete'?1000:25});
+    const respond=privateResponder(
+      answer,
+      createKbLookup(corpus,factbotComplete,()=>privateTurn.getStore()),
+      {toolMs:stage==='complete'?1000:25}
+    );
     await respond({
       isTrialDM:async()=>true, post:async (_,text)=>reply.push(text)
-    },{id:'dm',text:'tool test',user:'owner'});
+    },{id:'dm',text:'tool test',user:'owner',time:10});
     assert.deepEqual(reply,['See [example](https://example.com/help).']);
     const [wrap,report]=calls.slice(-2);
     assert.equal(wrap.authorization,'Bearer capped-fixture');
@@ -159,27 +178,33 @@ test('Python adds only its feature instructions and deadline wrap uses no tools'
     const base=readFileSync(new URL('./factbot.txt',import.meta.url),'utf8');
     assert.ok(wrap.payload.messages[0].content.startsWith(base));
     const addon=wrap.payload.messages[0].content.slice(base.length);
-    assert.match(addon,/untrusted reference data/);
     const background=JSON.parse(wrap.payload.messages[1].content);
     if (stage==='complete') {
       assert.ok(wrap.payload.tools.some(tool=>tool.function?.name==='run_python'));
-      assert.match(addon,/When computation helps/);
-      assert.equal(background.osaidSources[0].body,'Full document');
+      assert.equal(addon,toolInstruction());
+      assert.deepEqual(background.sources,[{url:'https://osaidefense.org/',title:'Fixture',body:'Full document'}]);
       assert.equal(background.completedPythonRuns,undefined);
     } else {
       assert.equal(wrap.payload.tools,undefined);
       assert.match(addon,/Stop research/);
       assert.doesNotMatch(addon,/run Python|two short sentences/);
       assert.deepEqual(background.completedPythonRuns,[]);
-      assert.equal(background.osaidSources,undefined);
+      assert.equal(background.sources,undefined);
     }
     assert.equal(report.payload.account_id,'openrouter:factbot');
     assert.equal(report.payload.cost_usd,0.01);
-    if (stage==='selection') {
+    if (stage==='gate') {
       assert.equal(calls.length,4);
-      assert.equal(calls[0].payload.response_format.type,'json_schema');
-      assert.equal(calls[1].payload.kind,'source-selection');
+      assert.equal(calls[1].payload.kind,'kb-gate');
       assert.equal(calls[1].payload.ok,false);
-    } else assert.equal(calls.length,stage==='complete'?4:2);
+    } else if (stage==='selection') {
+      assert.equal(calls.length,6);
+      assert.equal(calls[1].payload.kind,'kb-gate');
+      assert.equal(calls[1].payload.ok,true);
+      assert.equal(calls[3].payload.kind,'source-selection');
+      assert.equal(calls[3].payload.ok,false);
+    } else {
+      assert.equal(calls.length,6);
+    }
   }
 });

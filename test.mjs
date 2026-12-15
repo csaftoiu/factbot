@@ -353,8 +353,11 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
   requests.length=usage.length=diagnostics.length=posts.length=0;
   replies=[partial,complete];
   const dm=privateResponder(answer,()=>assert.fail('main unexpectedly looked up OSAID sources'));
-  await dm({me:'me',isTrialDM:async()=>true,trialThread:async()=>({root,replies:[prior]}),post:site.post},
-    {id:'private-post-id-main',user:'user0',root:'root',text:'main Ty'});
+  const dmSite={me:'me',isTrialDM:async()=>true,trialThread:async()=>({root,replies:[prior]}),post:site.post};
+  await dm(dmSite,{id:'private-post-id-reset',user:'user0',text:'reset main',time:0});
+  assert.deepEqual(posts,['Reset to main.']);
+  posts.length=0;
+  await dm(dmSite,{id:'private-post-id-main',user:'user0',root:'root',text:'Ty',time:4});
   assert.deepEqual(requests,publicRequests);
   assert.deepEqual(usage.map(report=>report.ok),[false,true]);
   assert.deepEqual(posts,['Complete @\u200beveryone']);
