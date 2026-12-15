@@ -1,12 +1,12 @@
 import {readFileSync} from 'node:fs';
-import {responder,answer} from './answer.mjs';
+import {responder,answer,answerPublic} from './answer.mjs';
 import {loadCorpus, rankSources, relevantSources} from './jev.mjs';
 import {privateResponder} from './private-trial.mjs';
 import {mattermost,rocket,factbot} from './chat.mjs';
 const {MM_TOKEN,MM_BOT_ID,MM_ORIGIN,ROCKET_ORIGIN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
 const rocky=process.argv[2]==='factbot';
 if (!AGENT_ROUTER_HOME || !AGENT_ROUTER_HOME_KEY) throw new Error('Missing router credentials');
-const respond=responder(answer,rocky?'factbot':'osaidbot');
+const respond=responder(rocky?answerPublic:answer,rocky?'factbot':'osaidbot');
 
 let retry=5000;
 function reconnect(site) {

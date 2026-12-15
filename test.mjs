@@ -2,7 +2,7 @@ import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {answer,responder} from './answer.mjs';
+import {answer,answerPublic,responder} from './answer.mjs';
 import {mattermost,rocket,factbot} from './chat.mjs';
 
 test('respond once, only to a full mention in a public channel, with same-thread context',async()=>{
@@ -239,4 +239,95 @@ test('factbot uses only explicit public Web and General mentions with separate h
     {channel_id:room,message:'yes'},
     {channel_id:general,message:'yes'}
   ]);
+});
+
+test('public Factbot recovers once, bills each attempt and posts only the complete answer',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/factbot-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  writeFileSync(dir+'/openrouter','private-credential-fixture');
+  t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir,AGENT_ROUTER_HOME:'https://router.invalid'});
+  const diagnostics=[];
+  for (const level of ['warn','log','error']) t.mock.method(console,level,(label,row)=>{
+    if (label.startsWith('factbot public')) diagnostics.push(row);
+  });
+  const requests=[], usage=[], posts=[];
+  const choice=(finish_reason,content,details={})=>({
+    id:'gen-123-fixture',usage:{prompt_tokens:100,completion_tokens:105},
+    choices:[{finish_reason,native_finish_reason:finish_reason,message:{content,...details}}],
+  });
+  const partial=choice('length','private-partial-fixture');
+  const complete=choice('stop','Complete @everyone');
+  let replies;
+  t.mock.method(globalThis,'fetch',async(url,{body})=>{
+    const packet=JSON.parse(body);
+    if (url==='https://router.invalid/used') {
+      usage.push(packet);
+      return Response.json({});
+    }
+    assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
+    requests.push(packet);
+    assert.ok(replies.length,'unexpected completion attempt');
+    const reply=replies.shift();
+    return reply instanceof Response ? reply : Response.json(reply);
+  });
+  const site={name:'rocky',me:'me',isPublic:async()=>true,recent:async()=>[],post:async(_,text)=>posts.push(text)};
+  const onPost=responder(answerPublic,'factbot');
+  const declined=choice('stop',null,{refusal:'private-refusal-fixture'});
+  const providerError={...choice('stop',null),error:{code:403,message:'private-error-fixture'}};
+  const cases=[
+    [[partial,complete],['length','success'],1024],
+    [[choice('tool_calls',null,{tool_calls:[{id:'tool-fixture'}]}),complete],['pending_tools','success'],512],
+    [[choice('stop','  '),complete],['blank','success'],512],
+    [[choice('stop','private-partial-fixture',{tool_calls:[{id:'tool-fixture'}]}),complete],['pending_tools','success'],512],
+    [[partial,partial],['length','length'],1024],
+    [[declined],['refusal']],
+    [[choice('content_filter','private-filtered-fixture')],['filter']],
+    [[providerError],['provider_error']],
+    [[new Response(null,{status:403})],['http']],
+    [[new Response('private-invalid-json-fixture')],['invalid_json']],
+    [[{...complete,choices:[]}],['missing_choice']],
+    [[choice('stop',[])],['malformed']],
+  ];
+  const turns=new Set();
+  for (const [index,[responses,outcomes,recoveryTokens]] of cases.entries()) {
+    requests.length=usage.length=posts.length=diagnostics.length=0;
+    replies=[...responses];
+    const msg={id:'private-post-id-'+index,user:'user'+index,room:'web',text:'@factbot private-question-fixture',time:4};
+    await Promise.all([onPost(site,msg),onPost(site,msg)]);
+    assert.equal(replies.length,0);
+    assert.equal(requests.length,responses.length);
+    assert.equal(requests[0].max_tokens,512);
+    if (recoveryTokens) assert.deepEqual(requests[1],{...requests[0],max_tokens:recoveryTokens});
+    assert.deepEqual(usage.map(report=>[report.account_id,report.ok,report.output_tokens]),
+      responses.map((response,i)=>['openrouter:factbot',outcomes[i]==='success',response instanceof Response ? undefined : 105]));
+    assert.doesNotMatch(diagnostics.join('\n'),/private-|Complete|Bearer|tool-fixture/);
+    const rows=diagnostics.map(JSON.parse);
+    assert.deepEqual(rows.slice(0,responses.length).map(row=>[row.attempt,row.outcome]),
+      outcomes.map((outcome,i)=>[i+1,outcome]));
+    const {turnId}=rows[0];
+    assert.match(turnId,/^[a-f0-9-]{36}$/);
+    assert.ok(!turns.has(turnId) && rows.every(row=>row.turnId===turnId));
+    turns.add(turnId);
+    if (outcomes[0]==='blank') {
+      assert.deepEqual([rows[0].status,rows[0].finishReason,rows[0].nativeFinishReason,rows[0].outputTokens,rows[0].textChars],
+        [200,'stop','stop',105,0]);
+      assert.equal(rows[0].generationId,'gen-123-fixture');
+    }
+    if (outcomes[0]==='http') assert.equal(rows[0].status,403);
+    const succeeds=outcomes.includes('success');
+    assert.deepEqual(posts,[succeeds ? 'Complete @\u200beveryone' : 'I couldn’t get a complete answer from DeepSeek. Please try again.']);
+  }
+  requests.length=usage.length=diagnostics.length=0;
+  replies=[partial];
+  await assert.rejects(answer('private-question-fixture',[],[],'factbot'),/incomplete answer/);
+  assert.equal(requests.length,1);
+  assert.deepEqual(usage.map(report=>report.ok),[false]);
+  assert.deepEqual(diagnostics,[]);
+  const msg={id:'private-post-id-credentials',user:'credentials',room:'web',text:'@factbot private-question-fixture',time:4};
+  rmSync(dir+'/openrouter');
+  await onPost(site,msg);
+  await onPost({...site,recent:async()=>{throw new Error('private-history-fixture')}},
+    {...msg,id:'private-post-id-history',user:'history'});
+  assert.deepEqual(diagnostics.map(row=>JSON.parse(row).outcome),['credentials','history']);
+  assert.doesNotMatch(diagnostics.join('\n'),/private-/);
 });
