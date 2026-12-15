@@ -1,12 +1,28 @@
 import {readFileSync} from 'node:fs';
-import {responder,answer,answerPublic,factbotComplete,privateTurn} from './answer.mjs';
+import {responder,answer,createPublicAnswer,factbotComplete,privateTurn} from './answer.mjs';
 import {createKbLookup,loadCorpus} from './kb.mjs';
 import {privateResponder} from './private-trial.mjs';
 import {mattermost,rocket,factbot} from './chat.mjs';
 const {MM_TOKEN,MM_BOT_ID,MM_ORIGIN,ROCKET_ORIGIN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
 const rocky=process.argv[2]==='factbot';
 if (!AGENT_ROUTER_HOME || !AGENT_ROUTER_HOME_KEY) throw new Error('Missing router credentials');
-const respond=responder(rocky?answerPublic:answer,rocky?'factbot':'osaidbot');
+let publicGenerate=answer;
+let trial;
+if (rocky) {
+  const {FACTBOT_CORPUS, FACTBOT_TRIAL_USER_ID, FACTBOT_TRIAL_CORPUS, FACTBOT_TRIAL_RESET_FLOOR}=process.env;
+  const corpusPath=FACTBOT_CORPUS ?? FACTBOT_TRIAL_CORPUS;
+  const lookup=corpusPath!==undefined
+    ? createKbLookup(loadCorpus(corpusPath),factbotComplete,()=>privateTurn.getStore())
+    : null;
+  publicGenerate=createPublicAnswer(lookup);
+  if (FACTBOT_TRIAL_USER_ID!==undefined) {
+    if (!lookup) throw new Error('Missing KB corpus');
+    const resetFloor=FACTBOT_TRIAL_RESET_FLOOR!==undefined ? Number(FACTBOT_TRIAL_RESET_FLOOR) : 0;
+    if (!Number.isSafeInteger(resetFloor) || resetFloor<0) throw new Error('Invalid trial reset floor');
+    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer,lookup,{resetFloor})};
+  }
+}
+const respond=responder(publicGenerate,rocky?'factbot':'osaidbot');
 
 let retry=5000;
 function reconnect(site) {
@@ -75,15 +91,6 @@ async function watchMentions(site) {
 }
 if (rocky) {
   const password=readFileSync(process.env.CREDENTIALS_DIRECTORY+'/password','utf8');
-  const {FACTBOT_TRIAL_USER_ID, FACTBOT_TRIAL_CORPUS, FACTBOT_TRIAL_RESET_FLOOR}=process.env;
-  let trial;
-  if (FACTBOT_TRIAL_USER_ID!==undefined) {
-    const sources=loadCorpus(FACTBOT_TRIAL_CORPUS);
-    const resetFloor=FACTBOT_TRIAL_RESET_FLOOR!==undefined ? Number(FACTBOT_TRIAL_RESET_FLOOR) : 0;
-    if (!Number.isSafeInteger(resetFloor) || resetFloor<0) throw new Error('Invalid trial reset floor');
-    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer,
-      createKbLookup(sources,factbotComplete,()=>privateTurn.getStore()),{resetFloor})};
-  }
   connect(factbot(password,process.env.MM_USER_ID,process.env.MM_CHANNEL_ID,process.env.MM_GENERAL_CHANNEL_ID,trial));
 } else {
   if (!MM_TOKEN) throw new Error('Missing Mattermost token');

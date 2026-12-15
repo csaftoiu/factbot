@@ -5,7 +5,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {readFileSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {answer, contextPrompt, factbotComplete, privateTurn} from './answer.mjs';
+import {answer, factbotComplete, privateTurn} from './answer.mjs';
 import {createKbLookup} from './kb.mjs';
 import {privateResponder, parseQuestion} from './private-trial.mjs';
 import {progressReaction, runPython, toolInstruction, toolReply, turnBudget} from './tool-mode.mjs';
@@ -182,13 +182,12 @@ test('Python adds only its feature instructions and deadline wrap uses no tools'
     const background=JSON.parse(wrap.payload.messages[1].content);
     if (stage==='complete') {
       assert.ok(wrap.payload.tools.some(tool=>tool.function?.name==='run_python'));
-      assert.equal(addon,contextPrompt+toolInstruction());
+      assert.equal(addon,toolInstruction());
       assert.deepEqual(background.internalReferencePages,[{url:'https://osaidefense.org/',title:'Fixture',body:'Full document'}]);
       assert.equal(background.sources,undefined);
       assert.equal(background.completedPythonRuns,undefined);
     } else {
       assert.equal(wrap.payload.tools,undefined);
-      assert.ok(addon.startsWith(contextPrompt));
       assert.match(addon,/Stop research/);
       assert.doesNotMatch(addon,/run Python|two short sentences|supplied evidence/);
       assert.deepEqual(background.completedPythonRuns,[]);

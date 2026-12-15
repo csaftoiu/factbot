@@ -65,9 +65,15 @@ export function createKbLookup(sources, complete, getTurn) {
   });
   const maxPick = Math.min(24, sources.length);
 
-  return async (question, {thread = [], channel = [], signal} = {}) => {
-    const turn = getTurn?.();
-    const meta = {
+  return async (question, {thread = [], channel = [], signal, turn: turnOverride} = {}) => {
+    const turn = turnOverride ?? getTurn?.();
+    const isPublic = turn?.scope === 'public';
+    const logLabel = isPublic ? 'factbot public kb' : 'factbot private kb';
+    const meta = isPublic ? {
+      turnId: turn?.turnId ?? null,
+      inThread: turn?.inThread ?? thread.length > 0,
+      catalogCount: sources.length,
+    } : {
       turnId: turn?.turnId ?? null,
       mode: turn?.mode ?? 'kb',
       tool: Boolean(turn?.tool),
@@ -105,7 +111,7 @@ export function createKbLookup(sources, complete, getTurn) {
     }, signal);
 
     if (!relevant) {
-      console.log('factbot private kb', JSON.stringify({
+      console.log(logLabel, JSON.stringify({
         ...meta,
         gateRelevant: false,
         selectionOutcome: 'gated_out',
@@ -150,7 +156,7 @@ export function createKbLookup(sources, complete, getTurn) {
       return unique;
     }, signal);
 
-    console.log('factbot private kb', JSON.stringify({
+    console.log(logLabel, JSON.stringify({
       ...meta,
       gateRelevant: true,
       selectionOutcome: 'ok',

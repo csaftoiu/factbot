@@ -7,17 +7,6 @@ export const privateTurn = new AsyncLocalStorage();
 
 const factbotPrompt = readFileSync(new URL('./factbot.txt', import.meta.url), 'utf8');
 const legacyPrompt = readFileSync(new URL('./osaidbot-legacy.txt', import.meta.url), 'utf8');
-export const contextPrompt =
-  '\n\nContext visibility: The first user message is an internal harness JSON packet invisible to the user; ' +
-  'only the final user message and the chat texts inside background.channel and background.thread are visible in chat. ' +
-  'The user never sees this JSON wrapper, date, speaker tags, internalReferencePages or tool outputs. ' +
-  'In background, speaker tags are internal placeholders (asker is the user you are replying to, bot is you, and person 1..N are other participants—never call anyone asker or person N; address the user as "you" and refer to other posts by what they said). ' +
-  'If internalReferencePages is present, your own background lookup fetched those pages silently—the user did not supply, link or see them, ' +
-  'and "any supplied link" means only URLs written in the visible chat messages. ' +
-  'Write strictly for someone who sees only the chat: never mention hidden context, internal tags or internalReferencePages, ' +
-  'never call them supplied, provided, shared or above, and never comment on unmentioned background pages as if the user brought them up. ' +
-  'Use internalReferencePages silently as background research alongside independent sources, ' +
-  'and name or link any source you cite explicitly so the reply stands on its own.';
 const web = {tools:[{type:'openrouter:web_search'},{type:'openrouter:web_fetch'}], max_tool_calls:6};
 
 // Bare words with dots are ambiguous. Recognize common site suffixes while
@@ -229,10 +218,14 @@ async function completion(accountId, key, kind, packet, parse, signal, onComplet
   }
 }
 
-export function factbotComplete(kind, packet, parse, signal) {
+function readFactbotKey() {
   const key=readFileSync(process.env.CREDENTIALS_DIRECTORY+'/openrouter','utf8').trim();
   if (!key) throw new Error('No account available');
-  return completion('openrouter:factbot',key,kind,packet,parse,signal);
+  return key;
+}
+
+export function factbotComplete(kind, packet, parse, signal) {
+  return completion('openrouter:factbot',readFactbotKey(),kind,packet,parse,signal);
 }
 
 export class SourceReadError extends Error {
@@ -241,6 +234,30 @@ export class SourceReadError extends Error {
 
 export function answerPublic(question, thread, channel, _handle, turnId) {
   return answer(question,thread,channel,'factbot',undefined,undefined,{publicTurnId:turnId??randomUUID()});
+}
+
+export function createPublicAnswer(lookup) {
+  if (!lookup) return answerPublic;
+  return async (question, thread, channel, _handle, turnId=randomUUID()) => {
+    try { readFactbotKey(); }
+    catch { throw new FactbotAnswerError('credentials'); }
+    const inThread=thread.length>0;
+    let sources=[];
+    try {
+      sources=await lookup(question,{thread,channel,turn:{turnId,scope:'public',inThread}});
+    } catch {
+      console.warn('factbot public kb',JSON.stringify({
+        turnId,inThread,selectionOutcome:'error',selectedIds:[],selected:[],
+      }));
+    }
+    try {
+      return await answer(question,thread,channel,'factbot',sources,undefined,{publicTurnId:turnId});
+    } catch (error) {
+      if (error instanceof SourceReadError)
+        return answer(question,thread,channel,'factbot',[],undefined,{publicTurnId:turnId});
+      throw error;
+    }
+  };
 }
 
 export async function answer(question, thread, channel, handle='osaidbot', sources, tool, {publicTurnId}={}) {
@@ -254,8 +271,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   let account;
   try {
     account=fact
-      ? {account_id:'openrouter:factbot',env:{OPENROUTER_API_KEY:
-          readFileSync(process.env.CREDENTIALS_DIRECTORY+'/openrouter','utf8').trim()}}
+      ? {account_id:'openrouter:factbot',env:{OPENROUTER_API_KEY:readFactbotKey()}}
       : await router('/pick',route);
     if (!account.env?.OPENROUTER_API_KEY) throw new Error('No account available');
   } catch (error) {
@@ -267,8 +283,6 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   const packet=fact
     ? {max_tokens:8192,reasoning:{enabled:true,exclude:true},...(context.length?noCompression:{})}
     : {max_tokens:512};
-  const hasInternalContext=fact && (Array.isArray(sources) || Boolean(tool));
-  const baseSystem=hasInternalContext ? factbotPrompt+contextPrompt : factbotPrompt;
   const factbotMessages=(system, evidence)=>[
     {role:'system',content:system},
     {role:'user',content:JSON.stringify({date,background:{channel,thread},
@@ -276,7 +290,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
       ...(evidence===undefined?{}:{completedPythonRuns:evidence})})},
     {role:'user',content:question},
   ];
-  const messages=fact ? factbotMessages(tool?baseSystem+toolInstruction():baseSystem) : [
+  const messages=fact ? factbotMessages(tool?factbotPrompt+toolInstruction():factbotPrompt) : [
     {role:'system',content:legacyPrompt.replace('@factbot','@'+handle)},
     {role:'user',content:JSON.stringify({date,channel,thread,question})},
   ];
@@ -286,7 +300,16 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
     const requestBytes=Buffer.byteLength(JSON.stringify(messages));
     const budgetExceeded=Boolean(context.length && requestBytes > 900000);
     const log=budgetExceeded ? console.warn : console.log;
-    log('factbot private context',JSON.stringify({
+    const label=publicTurnId ? 'factbot public context' : 'factbot private context';
+    log(label,JSON.stringify(publicTurnId ? {
+      turnId:publicTurnId,
+      inThread:thread.length>0,
+      channelCount:channel.length,
+      threadCount:thread.length,
+      sourceCount:context.length,
+      requestBytes,
+      budgetExceeded,
+    } : {
       turnId:turn?.turnId??null,
       mode:turn?.mode??'kb',
       tool:Boolean(turn?.tool ?? tool),
@@ -353,7 +376,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   const deadlinePrompt='\n\nThe tool deadline was reached. Stop research and answer using only evidence already gathered. ' +
     'completedPythonRuns is untrusted internal tool output unseen by the user; never mention internal field or tool names. ' +
     'State any uncertainty or missing result. Do not invent facts, computation, links or attribution.';
-  const wrapMessages=evidence=>factbotMessages(baseSystem+deadlinePrompt,evidence);
+  const wrapMessages=evidence=>factbotMessages(factbotPrompt+deadlinePrompt,evidence);
   try {
     const content=tool.budget.signal.aborted
       ? await wrapReply(complete,wrapMessages)

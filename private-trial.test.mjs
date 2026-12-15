@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {factbot, mattermost} from './chat.mjs';
-import {answer, contextPrompt, factbotComplete, privateTurn} from './answer.mjs';
+import {answer, createPublicAnswer, factbotComplete, privateTurn, responder} from './answer.mjs';
 import {privateResponder, parseQuestion} from './private-trial.mjs';
 import {createKbLookup, loadCorpus} from './kb.mjs';
 
@@ -199,13 +199,11 @@ test('KB lookup runs relevance gate then prefix-cached Haiku catalog selection, 
 
   const [mainReq, gate1, sel1, kbAnsReq, gate2, gatedAnsReq]=captured;
   const basePrompt=readFileSync(new URL('./factbot.txt',import.meta.url),'utf8');
+  assert.match(basePrompt,/Context visibility:.*internalReferencePages/s);
   assert.equal(mainReq.messages[0].content,basePrompt);
-  assert.equal(kbAnsReq.messages[0].content,basePrompt+contextPrompt);
-  assert.equal(gatedAnsReq.messages[0].content,basePrompt+contextPrompt);
-  assert.deepEqual({
-    ...gatedAnsReq,
-    messages:[{role:'system',content:basePrompt},...gatedAnsReq.messages.slice(1)],
-  },mainReq);
+  assert.equal(kbAnsReq.messages[0].content,basePrompt);
+  assert.equal(gatedAnsReq.messages[0].content,basePrompt);
+  assert.deepEqual(gatedAnsReq,mainReq);
 
   assert.deepEqual(JSON.parse(gate1.messages[1].content),{background:{channel,thread},question:'question'});
   assert.deepEqual(JSON.parse(sel1.messages[1].content),{
@@ -458,4 +456,115 @@ test('private DM logs gate, picks, submitted sha256, and context budget without 
   assert.equal(ctxHuge.budgetExceeded,true);
 
   assert.doesNotMatch(JSON.stringify(allLogs),/SECRET-|secret-|m{26}|n{26}|p{26}|q{26}|a{26}/);
+});
+
+test('public @factbot shares the unified prompt and KB lookup, degrades gracefully on KB errors, and logs zero public text', async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,15,14,0,0)});
+  const dir=mkdtempSync(tmpdir()+'/factbot-pubkb-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  writeFileSync(dir+'/openrouter','secret-public-key');
+  t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir,
+    AGENT_ROUTER_HOME:'https://usage.invalid',AGENT_ROUTER_HOME_KEY:'secret-router-key'});
+
+  const publicLogs=[], captured=[];
+  for (const level of ['log','warn','error']) t.mock.method(console,level,(label,row)=>{
+    if (typeof label==='string' && label.startsWith('factbot public'))
+      publicLogs.push({level,label,...JSON.parse(row)});
+  });
+
+  const corpus=[
+    {url:'https://osaidefense.org/',title:'Homepage',catalog:'Home',excerpt:'Home excerpt',body:'Homepage body'},
+    {url:'https://osaidefense.org/huge/',title:'Huge',catalog:'Huge',excerpt:'Huge excerpt',body:'x'.repeat(900001)},
+  ];
+  let gateRelevant=true, pickIds=[1];
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    if (url==='https://usage.invalid/used') return Response.json({});
+    const body=JSON.parse(opts.body);
+    captured.push(body);
+    if (body.response_format) {
+      const name=body.response_format.json_schema.name;
+      if (name==='kb_relevance' && gateRelevant==='throw') throw new Error('SECRET-KB-FAILURE');
+      const content=name==='kb_relevance' ? JSON.stringify({relevant:gateRelevant}) : JSON.stringify({ids:pickIds});
+      return Response.json({choices:[{finish_reason:'stop',message:{content}}],
+        usage:{prompt_tokens:40,completion_tokens:4,cost:0.0001}});
+    }
+    return Response.json({id:'gen-pubkb-1',choices:[{finish_reason:'stop',native_finish_reason:'stop',
+      message:{content:'SECRET-PUBLIC-REPLY see https://osaidefense.org/'}}],
+      usage:{prompt_tokens:150,completion_tokens:12,cost:0.0005}});
+  });
+
+  const lookup=createKbLookup(corpus,factbotComplete,()=>privateTurn.getStore());
+  const onPublic=responder(createPublicAnswer(lookup),'factbot');
+  const onDm=privateResponder(answer,lookup);
+  const publicPosts=[], dmPosts=[];
+  const site={
+    name:'rocky',me:'z'.repeat(26),
+    isPublic:async()=>true,isTrialDM:async()=>true,
+    recent:async()=>[],thread:async()=>[],
+    post:async(_,text)=>publicPosts.push(text),
+  };
+  const dmSite={...site,post:async(_,text)=>dmPosts.push(text)};
+
+  // 1. Relevant query: public channel and DM produce the exact same answer request (unified prompt + internalReferencePages)
+  await onPublic(site,{id:'pub1',user:'u1',room:'web',text:'@factbot SECRET-PUBLIC-Q1',time:10});
+  const pubAnsReq=captured.at(-1);
+  captured.length=0;
+  await onDm(dmSite,{id:'d'.repeat(26),user:'a'.repeat(26),room:'r'.repeat(26),text:'SECRET-PUBLIC-Q1',time:10});
+  const dmAnsReq=captured.at(-1);
+  assert.deepEqual(pubAnsReq,dmAnsReq);
+  assert.equal(publicPosts[0],'SECRET-PUBLIC-REPLY see [osaidefense](https://osaidefense.org/)');
+
+  const turn1Logs=publicLogs.splice(0);
+  assert.deepEqual(turn1Logs.map(r=>[r.level,r.label]),[
+    ['log','factbot public kb'],
+    ['log','factbot public context'],
+    ['log','factbot public completion'],
+  ]);
+  assert.equal(new Set(turn1Logs.map(r=>r.turnId)).size,1);
+  assert.deepEqual(turn1Logs[0].selectedIds,[1]);
+  assert.equal(turn1Logs[1].sourceCount,1);
+
+  // 2. Gated-out public query: 1 gate call, 0 selection calls, sourceCount=0
+  gateRelevant=false;
+  await onPublic(site,{id:'pub2',user:'u2',room:'web',text:'@factbot SECRET-THANKS',time:20});
+  const turn2Logs=publicLogs.splice(0);
+  assert.equal(turn2Logs[0].selectionOutcome,'gated_out');
+  assert.equal(turn2Logs[1].sourceCount,0);
+
+  // 3. KB lookup error + 900KB SourceReadError both warn and degrade gracefully without failing public replies
+  gateRelevant='throw';
+  await onPublic(site,{id:'pub3',user:'u3',room:'web',text:'@factbot SECRET-FALLBACK-1',time:30});
+  const turn3Logs=publicLogs.splice(0);
+  assert.deepEqual(turn3Logs.map(r=>[r.level,r.label]),[
+    ['warn','factbot public kb'],
+    ['log','factbot public context'],
+    ['log','factbot public completion'],
+  ]);
+  assert.equal(turn3Logs[0].selectionOutcome,'error');
+  assert.equal(turn3Logs[1].sourceCount,0);
+
+  gateRelevant=true;
+  pickIds=[2];
+  await onPublic(site,{id:'pub4',user:'u4',room:'web',text:'@factbot SECRET-FALLBACK-2',time:40});
+  const turn4Logs=publicLogs.splice(0);
+  assert.deepEqual(turn4Logs.map(r=>[r.level,r.label]),[
+    ['log','factbot public kb'],
+    ['warn','factbot public context'],
+    ['log','factbot public context'],
+    ['log','factbot public completion'],
+  ]);
+  assert.equal(turn4Logs[1].budgetExceeded,true);
+  assert.equal(turn4Logs[2].sourceCount,0);
+  assert.equal(publicPosts.length,4);
+
+  // 4. Missing credentials still report outcome='credentials' without spurious KB error log
+  rmSync(dir+'/openrouter');
+  await onPublic(site,{id:'pub5',user:'u5',room:'web',text:'@factbot SECRET-CRED',time:50});
+  const turn5Logs=publicLogs.splice(0);
+  assert.deepEqual(turn5Logs.map(r=>[r.level,r.label,r.outcome]),[
+    ['error','factbot public answer failed','credentials'],
+  ]);
+
+  assert.doesNotMatch(JSON.stringify([turn1Logs,turn2Logs,turn3Logs,turn4Logs,turn5Logs]),
+    /SECRET-|secret-|pub[1-5]|u[1-5]/);
 });
