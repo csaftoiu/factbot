@@ -272,7 +272,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   const wrapMessages=[{role:'system',content:wrapPrompt},user];
   const content=tool.budget.signal.aborted
     ? await wrapReply(complete,wrapMessages)
-    : await toolReply({request:complete,messages:[{role:'system',content:prompt+toolInstruction},user],
+    : await toolReply({request:complete,messages:[{role:'system',content:prompt+toolInstruction()},user],
       wrapMessages,web,budget:tool.budget});
   return format(content);
 }
