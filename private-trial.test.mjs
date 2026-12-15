@@ -144,6 +144,17 @@ test('KB lookup runs relevance gate then prefix-cached Haiku catalog selection, 
   ];
   writeFileSync(corpusPath,JSON.stringify({version:3,documents:docs}));
   assert.deepEqual(loadCorpus(corpusPath),docs);
+  const rockyDoc={
+    url:'https://chat.rockylinux.org/osai',
+    title:'OSAI Defense Chat (Rocky Linux Mattermost)',
+    catalog:'OSAI Defense live chat on Rocky Linux Mattermost',
+    excerpt:'OSAI Defense runs Mattermost on Rocky Linux at chat.rockylinux.org/osai.',
+    body:'@factbot runs inside OSAI Defense Mattermost hosted on Rocky Linux.',
+  };
+  writeFileSync(dir+'/rocky.json',JSON.stringify({version:3,documents:[...docs,rockyDoc]}));
+  assert.deepEqual(loadCorpus(dir+'/rocky.json'),[...docs,rockyDoc]);
+  writeFileSync(dir+'/bad-rocky.json',JSON.stringify({version:3,documents:[{...rockyDoc,url:'https://chat.rockylinux.org/other'}]}));
+  assert.throws(()=>loadCorpus(dir+'/bad-rocky.json'),/Invalid corpus/);
   writeFileSync(dir+'/bad.json',JSON.stringify({version:2,documents:docs}));
   assert.throws(()=>loadCorpus(dir+'/bad.json'),/Invalid corpus/);
 

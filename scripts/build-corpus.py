@@ -15,11 +15,50 @@ import xml.etree.ElementTree as ET
 
 SITE = 'https://osaidefense.org'
 FORUM = 'https://forum.osaidefense.org'
+CHAT_URL = 'https://chat.rockylinux.org/osai'
 AUTHOR = 'vXCm7vgSf3GDaDWWT'
 HAIKU_MODEL = 'anthropic/claude-haiku-5.5'
 OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 EXTRA = {'/contact': 'cYEQxat2obAdbwE9m', '/terms': 'DaHS7tzGMKv5HMAZ6',
          '/privacy': 'bp26TwyFcZqgfs4JF', '/sequences/JxGZZpkSWwgQpKr4L': 'JxGZZpkSWwgQpKr4L'}
+CURATED_DOCUMENTS = [
+    {
+        'url': CHAT_URL,
+        'title': 'OSAI Defense Chat (Rocky Linux Mattermost)',
+        'body': (
+            '@factbot is running inside OSAI Defense\'s live Mattermost chat hosted on Rocky Linux '
+            '(https://chat.rockylinux.org/osai; site name: Rocky Linux Mattermost; team: OSAI — Open Source AI Defense).\n\n'
+            'OSAI Defense\'s three separate public platforms:\n'
+            '- This live chat: Mattermost hosted on Rocky Linux at https://chat.rockylinux.org/osai. '
+            '@factbot listens for explicit mentions in public OSAI channels General (#town-square), Web (#web), '
+            'and Off-Topic (#off-topic). Other public OSAI Mattermost channels include Lab, Legals, Local AI, '
+            'and regional channels (U.S. states, DC, EU, Canada, Australia, Japan, and Korea).\n'
+            '- Forum (separate): https://forum.osaidefense.org runs ForumMagnum (the LessWrong / EA Forum '
+            'codebase, repo OSAIDefense/ForumMagnum). It is completely separate from this Mattermost chat.\n'
+            '- Main website (separate): https://osaidefense.org (policy tracker, explainers, campaigns, '
+            'contact form, repo OSAIDefense/www).\n\n'
+            'Verified admins and moderators (do not guess other admins from channel activity):\n'
+            '- Rocky Linux Mattermost chat (https://chat.rockylinux.org/osai):\n'
+            '  - Moderators (@mods group): @brian (Brian Clemens, Vice President - RESF; also system_manager) '
+            'and @tgo (Infrastructure Lead).\n'
+            '  - Server system admins (system_admin): @brian2 (Brian Clemens\'s admin account), @tgmux '
+            '(also Off-Topic channel admin), and @leigh-admin (server-wide RESF admin).\n'
+            '  - OSAI channel admins: General (#town-square): @gmk (Gregory Kurtzer, RESF President and OSAI '
+            'Defense Advisor, also a system_user_manager) and @bagner; Web (#web): @gmk; Off-Topic (#off-topic): @tgmux.\n'
+            '  - Other RESF system_user_managers in the OSAI team: @mustafa (Release Engineering Lead) and '
+            '@jdieter (Jonathan Dieter).\n'
+            '  - Per-team team_admin flags are not exposed to regular Mattermost accounts, and regular active '
+            'chat members are not Mattermost admins; do not guess additional Mattermost admins or moderators.\n'
+            '- OSAI Defense Forum (https://forum.osaidefense.org, separate from Mattermost):\n'
+            '  - Forum admins: esr (Eric S. Raymond, OSAI Defense President), OSAIDefense (official team account), '
+            'and superphly (Cody Marx Bailey, also a forum moderator). Forum admins are separate from Mattermost admins.\n\n'
+            'Because users talking to @factbot in public channels are inside the Rocky Linux Mattermost chat '
+            '(https://chat.rockylinux.org/osai), general questions about features, accounts, blocking or muting '
+            'individuals, notifications, channels, admins, or moderation apply to this Rocky Linux Mattermost chat first '
+            '(with forum.osaidefense.org / ForumMagnum being a separate platform with its own admins and controls).'
+        ),
+    },
+]
 SKIP = {'aside', 'blockquote', 'button', 'cite', 'code', 'figcaption', 'figure', 'footer',
         'form', 'nav', 'noscript', 'pre', 'q', 'script', 'style', 'svg', 'table'}
 BLOCK = {'h1', 'h2', 'h3', 'h4', 'li', 'p', 'dt', 'dd', 'summary'}
@@ -296,7 +335,8 @@ def scrape_documents():
         forum = [row for row in pool.map(forum_page, ((url, ident) for ident, url in sorted(posts.items()))) if row]
     if len(main) < 102 or len(forum) < 11:
         raise ValueError(f'Unexpected corpus shrinkage: {len(main)} main, {len(forum)} forum')
-    return main + forum
+    curated = [raw_entry(d['url'], d['title'], d['body']) for d in CURATED_DOCUMENTS]
+    return main + forum + curated
 
 
 def report_usage(router_home, router_key, account_id, model, ok, seconds, usage):
@@ -433,7 +473,10 @@ def main():
 
     if args.from_corpus:
         loaded = json.loads(args.from_corpus.read_text(encoding='utf-8'))
-        raw_docs = [{'url': d['url'], 'title': d['title'], 'body': d['body']} for d in loaded['documents']]
+        by_url = {d['url']: {'url': d['url'], 'title': d['title'], 'body': d['body']} for d in loaded['documents']}
+        for d in CURATED_DOCUMENTS:
+            by_url[d['url']] = raw_entry(d['url'], d['title'], d['body'])
+        raw_docs = list(by_url.values())
     else:
         raw_docs = scrape_documents()
 
