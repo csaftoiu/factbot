@@ -1,7 +1,8 @@
 import {historyFormatter} from './answer.mjs';
+import {progressReaction, turnBudget} from './tool-mode.mjs';
 
 const mention = /^@factbot(?:[,:](?=\s|$)|(?=\s|$))\s*/i;
-const mode = /^(main|osaid)(?=\s|$)/i;
+const mode = /^(main|osaid|tool)(?=\s|$)/i;
 
 export function parseQuestion(text) {
   const trimmed = text.trim();
@@ -9,11 +10,11 @@ export function parseQuestion(text) {
   const [prefix] = input.match(mode) ?? [];
   let question = prefix ? input.slice(prefix.length).trim() : input;
   if (prefix && input === trimmed) question = question.replace(mention, '');
-  return {main: prefix?.toLowerCase() === 'main', question};
+  return {main: prefix?.toLowerCase() === 'main', question, ...(prefix?.toLowerCase() === 'tool' ? {tool:true} : {})};
 }
 
 
-export function privateResponder(generate, lookup) {
+export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000} = {}) {
   const seen = new Map();
   let active = 0;
   let minute = 0;
@@ -37,34 +38,47 @@ export function privateResponder(generate, lookup) {
       return;
     }
     active++;
+    const {main, question, tool} = parseQuestion(msg.text);
+    const budget = tool ? turnBudget(toolMs) : undefined;
+    let clearEyes;
     try {
-      if (!await site.isTrialDM(msg)) return;
+      if (!await site.isTrialDM(msg,budget?.signal)) return;
       if (count >= 6) return;
       count++;
-      const {main, question} = parseQuestion(msg.text);
+      if (tool) clearEyes = progressReaction(site, msg, eyesMs-(Date.now()-now));
       let reply;
       if (!question) reply = 'Send a question. Use “main” to use the standard Factbot answer.';
       else if (question.length > 6000) reply = 'Please shorten the question to 6,000 characters.';
       else {
         let thread = [];
         if (msg.root) {
-          const history = await site.trialThread(msg);
-          if (!history || !await site.isTrialDM(msg)) return;
-          thread = historyFormatter(site.me,msg.user)(history.replies,199,24000,history.root);
+          try {
+            budget?.check();
+            const history = await site.trialThread(msg,budget?.signal);
+            if (!history || !await site.isTrialDM(msg,budget?.signal)) return;
+            thread = historyFormatter(site.me,msg.user)(history.replies,199,24000,history.root);
+          } catch (err) {
+            if (!budget?.signal.aborted) throw err;
+          }
         }
         let sources = [];
         if (!main) {
           try {
-            sources = await lookup(question);
+            budget?.check();
+            const selected = tool ? await lookup(question,budget.signal) : await lookup(question);
+            budget?.check();
+            sources = selected;
           } catch {
-            reply = 'I couldn’t look up OSAI Defense sources. Try again, or prefix your question with “main”.';
+            if (!budget?.signal.aborted) reply = 'I couldn’t look up OSAI Defense sources. Try again, or prefix your question with “main”.';
           }
         }
         if (!reply) {
           try {
             reply = main
               ? await generate(question, thread, [], 'factbot')
-              : await generate(question, thread, [], 'factbot', sources);
+              : tool
+                ? await generate(question, thread, [], 'factbot', sources, {budget})
+                : await generate(question, thread, [], 'factbot', sources);
           } catch (error) {
             reply = error.name === 'SourceReadError'
               ? 'I couldn’t read the complete source documents. Try again, or prefix your question with “main”.'
@@ -73,6 +87,10 @@ export function privateResponder(generate, lookup) {
         }
       }
       if (await site.isTrialDM(msg)) await site.post(msg, reply);
-    } finally { active--; }
+    } finally {
+      budget?.close();
+      active--;
+      await clearEyes?.();
+    }
   };
 }

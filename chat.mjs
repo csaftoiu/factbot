@@ -1,9 +1,9 @@
 import {oauth,agent} from './oauth.mjs';
 
 function client(origin, prefix, headers) {
-  return async (path, body) => {
+  return async (path, body, {method = body ? 'POST' : 'GET', signal} = {}) => {
     const res = await fetch(origin+prefix+path, {
-      method: body?'POST':'GET', redirect:'error', signal:AbortSignal.timeout(10000),
+      method, redirect:'error', signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
       headers:{...headers,'User-Agent':agent,'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
       body:body && JSON.stringify(body)
     });
@@ -89,21 +89,28 @@ function mmAdapter(origin,headers,scope) {
         if (!p.type && !p.props?.from_webhook && !p.props?.from_bot) await onPost(this,parse(p));
       }
     },
-    async isTrialDM(m) {
+    async isTrialDM(m,signal) {
       if (!scope?.trial || this.me!==scope.userId || m.user!==scope.trial.userId || !mmId.test(m.room)) return false;
       const pair=[scope.userId,scope.trial.userId].sort().join('__');
-      const room=await api('channels/'+m.room);
+      const room=await api('channels/'+m.room,undefined,{signal});
       if (room.id!==m.room || room.type!=='D' || room.name!==pair || room.team_id!=='' || room.delete_at!==0)
         return false;
-      const members=await api('channels/'+m.room+'/members?page=0&per_page=3');
+      const members=await api('channels/'+m.room+'/members?page=0&per_page=3',undefined,{signal});
       return this.me===scope.userId && Array.isArray(members) && members.length===2 &&
         members.every(member=>member.channel_id===m.room) &&
         members.map(member=>member.user_id).sort().join('__')===pair;
     },
-    async trialThread(m) {
+    async trialEyes(m, add) {
+      if (!scope?.trial || m.user!==scope.trial.userId || !mmId.test(m.id) || !mmId.test(m.room)) return;
+      const user=scope.userId;
+      return add
+        ? api('reactions',{user_id:user,post_id:m.id,emoji_name:'eyes'})
+        : api('users/'+user+'/posts/'+m.id+'/reactions/eyes',undefined,{method:'DELETE'});
+    },
+    async trialThread(m,signal) {
       if (!scope?.trial || this.me!==scope.userId || m.user!==scope.trial.userId ||
           !mmId.test(m.root) || !mmId.test(m.room) || !Number.isSafeInteger(m.time)) return null;
-      const {posts}=await api('posts/'+m.root+'/thread');
+      const {posts}=await api('posts/'+m.root+'/thread',undefined,{signal});
       const earlier=p=>p && mmId.test(p.id) && p.id!==m.id && p.channel_id===m.room &&
         (p.user_id===scope.userId || p.user_id===scope.trial.userId) &&
         Number.isSafeInteger(p.create_at) && p.create_at>0 && p.create_at<m.time &&

@@ -81,8 +81,8 @@ if (rocky) {
     const sources=loadCorpus(FACTBOT_TRIAL_CORPUS);
     const key=readFileSync(CREDENTIALS_DIRECTORY+'/jev','utf8').trim();
     if (!key) throw new Error('Empty Jev credential');
-    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer, async question =>
-      relevantSources(await rankSources(question,sources,key)))};
+    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer, async (question, signal) =>
+      relevantSources(await rankSources(question,sources,key,undefined,signal)))};
   }
   connect(factbot(password,process.env.MM_USER_ID,process.env.MM_CHANNEL_ID,process.env.MM_GENERAL_CHANNEL_ID,trial));
 } else {

@@ -1,0 +1,13 @@
+[Unit]
+Description=Factbot private Python socket
+
+[Socket]
+ListenStream=/run/factbot-python.sock
+Accept=yes
+SocketGroup=factbot-python
+SocketMode=0660
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -78,10 +78,10 @@ async function hedgedBatch(question, batch, key, deadline, recordUsage) {
   }
 }
 
-export async function rankSources(question, sources, key, recordUsage) {
+export async function rankSources(question, sources, key, recordUsage, signal) {
   if (!key) throw new Error('Missing Jev credential');
   const done = new AbortController();
-  const deadline = AbortSignal.any([AbortSignal.timeout(10000), done.signal]);
+  const deadline = AbortSignal.any([AbortSignal.timeout(10000), done.signal, ...(signal ? [signal] : [])]);
   try {
     const batches = [];
     for (let i=0; i<sources.length; i+=BATCH_SIZE)

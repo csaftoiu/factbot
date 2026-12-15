@@ -1,0 +1,37 @@
+[Unit]
+Description=Factbot isolated Python execution
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -S -B -u /worker.py
+RootDirectory=/opt/factbot-python-runtime
+WorkingDirectory=/
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+DynamicUser=yes
+MountAPIVFS=no
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/proc -/sys -/run -/dev -/tmp
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=128M
+MemorySwapMax=0
+TasksMax=2
+CPUQuota=100%
+LimitNOFILE=32
+LimitCORE=0
+RuntimeMaxSec=120s
+TimeoutStopSec=1s
+KillMode=control-group
+SendSIGKILL=yes
