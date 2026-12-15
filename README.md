@@ -28,3 +28,17 @@ Factbot requires Node.js 24+ and has no npm dependencies.
 ## License and attribution
 
 This repository is licensed under the [GNU Affero General Public License, version 3](LICENSE). The [Factbot system prompt](factbot.txt) adapts xAI’s [published X bot prompt](https://github.com/xai-org/grok-prompts/blob/a7c186f5ccac95875c0041aed60398f6ecb6d6c7/ask_grok_system_prompt.j2) under the same license. Factbot has no X integration or affiliation with xAI.
+
+### Optional private OSAI Defense trial
+
+A Rocky Factbot release can opt in one account with `FACTBOT_TRIAL_USER_ID`, its verified immutable Mattermost user ID. Leave that setting absent to keep the trial disabled. With it present, set `FACTBOT_TRIAL_CORPUS` to the absolute path of a validated version-3 public KB corpus JSON file readable by the service, and optionally `FACTBOT_TRIAL_RESET_FLOOR` (epoch ms) to hide pre-activation messages. No TypeSafe/Jev credential is used.
+
+Build the version-3 KB corpus outside the bot service with `python3 scripts/build-corpus.py /path/to/new-corpus.json --openrouter-key-file /etc/factbot.openrouter`. The builder reads the public OSAI Defense site and forum sitemaps and summarizes each page’s `catalog` line and `excerpt` with `anthropic/claude-haiku-5.5` via OpenRouter.
+
+In the verified direct chat, messages keep normal channel and thread history (up to 40 top-level posts / 12,000 chars and 199 thread replies / 24,000 chars) bounded strictly after the most recent reset:
+
+- `reset kb` switches to the OSAI Defense knowledge-base branch and clears earlier DM context.
+- `reset main` switches to the standard `main` branch (zero KB calls) and clears earlier DM context.
+- `tool <question>` runs the Python sandbox on whichever branch (`kb` or `main`) is currently active.
+
+On the `kb` branch, DeepSeek first runs a structured relevance gate (`kb-gate`) asking whether the question (given recent post-reset background) may possibly relate to open-source AI, open models, or OSAI Defense. If relevant, DeepSeek receives the prefix-cached catalog and Haiku excerpts (`source-selection`) and picks relevant document IDs; Factbot adds the complete selected documents (`{url, title, body}`) to the unchanged `factbot.txt` main prompt so Factbot can cite and link OSAI Defense pages with clickable Markdown links just like `main`.
