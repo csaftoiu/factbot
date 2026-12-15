@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {factbot, mattermost} from './chat.mjs';
-import {answer, factbotComplete, privateTurn} from './answer.mjs';
+import {answer, contextPrompt, factbotComplete, privateTurn} from './answer.mjs';
 import {privateResponder, parseQuestion} from './private-trial.mjs';
 import {createKbLookup, loadCorpus} from './kb.mjs';
 
@@ -115,7 +115,7 @@ test('only the configured Rocky D pair can reach lookup, reset, or reply', async
   assert.deepEqual(parseQuestion('@factbot: reset main!'),{reset:'main',question:''});
 });
 
-test('KB lookup runs relevance gate then prefix-cached Haiku catalog selection, passing full docs with URLs to unchanged main prompt', async t=>{
+test('KB lookup runs relevance gate then prefix-cached Haiku catalog selection, passing full docs with URLs and visibility framing without altering main', async t=>{
   t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,15,12,30,45)});
   const dir=mkdtempSync(tmpdir()+'/factbot-kb-');
   t.after(()=>rmSync(dir,{recursive:true}));
@@ -200,9 +200,12 @@ test('KB lookup runs relevance gate then prefix-cached Haiku catalog selection, 
   const [mainReq, gate1, sel1, kbAnsReq, gate2, gatedAnsReq]=captured;
   const basePrompt=readFileSync(new URL('./factbot.txt',import.meta.url),'utf8');
   assert.equal(mainReq.messages[0].content,basePrompt);
-  assert.equal(kbAnsReq.messages[0].content,basePrompt);
-  assert.equal(gatedAnsReq.messages[0].content,basePrompt);
-  assert.deepEqual(gatedAnsReq,mainReq);
+  assert.equal(kbAnsReq.messages[0].content,basePrompt+contextPrompt);
+  assert.equal(gatedAnsReq.messages[0].content,basePrompt+contextPrompt);
+  assert.deepEqual({
+    ...gatedAnsReq,
+    messages:[{role:'system',content:basePrompt},...gatedAnsReq.messages.slice(1)],
+  },mainReq);
 
   assert.deepEqual(JSON.parse(gate1.messages[1].content),{background:{channel,thread},question:'question'});
   assert.deepEqual(JSON.parse(sel1.messages[1].content),{
@@ -210,9 +213,11 @@ test('KB lookup runs relevance gate then prefix-cached Haiku catalog selection, 
   });
   assert.deepEqual(JSON.parse(sel1.messages[2].content),{background:{channel,thread},question:'question'});
 
+  assert.equal(JSON.parse(mainReq.messages[1].content).sources,undefined);
+  assert.equal(JSON.parse(mainReq.messages[1].content).internalReferencePages,undefined);
   assert.deepEqual(JSON.parse(kbAnsReq.messages[1].content),{
     ...JSON.parse(mainReq.messages[1].content),
-    sources:[
+    internalReferencePages:[
       {url:docs[1].url,title:docs[1].title,body:docs[1].body},
       {url:docs[0].url,title:docs[0].title,body:docs[0].body},
     ],
