@@ -31,6 +31,7 @@ Public Factbot benchmark methods, evaluation results and reproducible tests
 
 | Skill | Description |
 |---|---|
+| [[skills/compare-factbot-with-grok\|★ Compare Factbot with Grok]] | When replaying Grok cases or judging a new Factbot prompt against Grok |
 
 ## Preferences
 
@@ -46,6 +47,7 @@ Public Factbot benchmark methods, evaluation results and reproducible tests
 
 | Cold Reference | Description |
 |---|---|
+| [[cold-reference/factbot-vs-grok-2026-12-15\|★ Factbot vs Grok 2026-12-15]] | Blind comparison results, historical v8 prompt and limits of the 100 cases |
 
 ## Handoffs
 
