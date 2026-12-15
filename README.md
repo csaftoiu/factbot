@@ -29,9 +29,9 @@ Factbot requires Node.js 24+ and has no npm dependencies.
 
 This repository is licensed under the [GNU Affero General Public License, version 3](LICENSE). The [Factbot system prompt](factbot.txt) adapts xAI’s [published X bot prompt](https://github.com/xai-org/grok-prompts/blob/a7c186f5ccac95875c0041aed60398f6ecb6d6c7/ask_grok_system_prompt.j2) under the same license. Factbot has no X integration or affiliation with xAI.
 
-### Optional private OSAI Defense trial
+### Optional OSAI Defense KB and private DM trial
 
-A Rocky Factbot release can opt in one account with `FACTBOT_TRIAL_USER_ID`, its verified immutable Mattermost user ID. Leave that setting absent to keep the trial disabled. With it present, set `FACTBOT_TRIAL_CORPUS` to the absolute path of a validated version-3 public KB corpus JSON file readable by the service, and optionally `FACTBOT_TRIAL_RESET_FLOOR` (epoch ms) to hide pre-activation messages. No TypeSafe/Jev credential is used.
+Set `FACTBOT_CORPUS` to the absolute path of a validated version-3 public KB corpus JSON file readable by the service to enable the two-step OSAI Defense knowledge-base lookup on public `#web` and `#general` mentions (sharing the single unified `factbot.txt` prompt across channels and DMs; public KB lookup or budget errors log a warning and fall back to answering without KB pages). Optionally opt in one verified immutable Mattermost user ID via `FACTBOT_TRIAL_USER_ID` (with `FACTBOT_CORPUS` or `FACTBOT_TRIAL_CORPUS`, plus optional `FACTBOT_TRIAL_RESET_FLOOR` epoch ms) for reset-bounded DM testing. No TypeSafe/Jev credential is used.
 
 Build the version-3 KB corpus outside the bot service with `python3 scripts/build-corpus.py /path/to/new-corpus.json --openrouter-key-file /etc/factbot.openrouter`. The builder reads the public OSAI Defense site and forum sitemaps and summarizes each page’s `catalog` line and `excerpt` with `anthropic/claude-haiku-5.5` via OpenRouter.
 
