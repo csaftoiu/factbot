@@ -139,7 +139,7 @@ test('Python adds only its feature instructions and deadline wrap uses no tools'
       return Response.json({choices:[{...stop,message:{content:'{"ids":[1]}'}}]});
     }
     return Response.json(url.endsWith('/used')?{}:{
-      choices:[stop],usage:{prompt_tokens:7,completion_tokens:3,cost:0.01}
+      choices:[{...stop,message:{content:'See example.com/help.'}}],usage:{prompt_tokens:7,completion_tokens:3,cost:0.01}
     });
   });
   for (stage of ['lookup','selection','complete']) {
@@ -152,7 +152,7 @@ test('Python adds only its feature instructions and deadline wrap uses no tools'
     await respond({
       isTrialDM:async()=>true, post:async (_,text)=>reply.push(text)
     },{id:'dm',text:'tool test',user:'owner'});
-    assert.deepEqual(reply,['Timed out.']);
+    assert.deepEqual(reply,['See [example](https://example.com/help).']);
     const [wrap,report]=calls.slice(-2);
     assert.equal(wrap.authorization,'Bearer capped-fixture');
     assert.equal(wrap.payload.messages[2].content,'test');

@@ -144,8 +144,8 @@ test('only the private OSAI path suppresses internal links, with or without sour
   const output=[
     '[Source label](https://osaidefense.org/principles/)',
     '<https://forum.osaidefense.org/posts/a>', 'https://FORUM.OSAIDEFENSE.ORG./privacy',
-    'www.osaidefense.org/about/', '[Local](//forum.osaidefense.org/faq)',
-    ...external
+    'www.osaidefense.org/about/', 'OSAIDEFENSE.ORG', '[Local](//forum.osaidefense.org/faq)',
+    'Source:osaidefense.org', ...external
   ].join('\n');
   t.mock.method(globalThis,'fetch',async (url,opts)=>{
     const payload=JSON.parse(opts.body);
@@ -162,7 +162,18 @@ test('only the private OSAI path suppresses internal links, with or without sour
   const b={url:'https://osaidefense.org/about/',title:'Other title',description:'Other pointer',
     body:'Completely different body, including a late fact B.'};
   const thread=[{speaker:'asker',text:'Question from this thread'}];
-  assert.equal(await answer('question',thread,[],'factbot'),output);
+  const formattedExternal=[
+    external[0], '[osaidefense org example](https://osaidefense.org.example.org/)', external[2],
+  ];
+  assert.equal(await answer('question',thread,[],'factbot'),[
+    '[Source label](https://osaidefense.org/principles/)',
+    '[forum osaidefense](https://forum.osaidefense.org/posts/a)',
+    '[forum osaidefense](https://FORUM.OSAIDEFENSE.ORG./privacy)',
+    '[osaidefense](https://www.osaidefense.org/about/)',
+    '[osaidefense](https://OSAIDEFENSE.ORG)',
+    '[Local](https://forum.osaidefense.org/faq)',
+    'Source:[osaidefense](https://osaidefense.org)', ...formattedExternal,
+  ].join('\n'));
   const withMatch=await answer('question',thread,[],'factbot',[a,b]);
   assert.equal(await answer('question',thread,[],'factbot',[]),withMatch);
   ids=[];
@@ -170,8 +181,9 @@ test('only the private OSAI path suppresses internal links, with or without sour
   ids=[3];
   await assert.rejects(answer('question',thread,[],'factbot',[a,b]),{name:'SourceReadError'});
   assert.match(withMatch,/^Source label/);
+  assert.match(withMatch,/^Source:$/m);
   assert.doesNotMatch(withMatch,/forum\.osaidefense\.org|www\.osaidefense\.org|osaidefense\.org\/principles/i);
-  for (const link of external) assert(withMatch.includes(link),link);
+  for (const link of formattedExternal) assert(withMatch.includes(link),link);
   const [main,selection,injected,noMatch,decline,afterDecline,invalid]=captured;
   assert.equal(main.messages[0].content,readFileSync(new URL('./factbot.txt',import.meta.url),'utf8'));
   const parse=packet=>JSON.parse(packet.messages[1].content);

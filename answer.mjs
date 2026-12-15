@@ -42,6 +42,69 @@ function omitOsaidLinks(text) {
     isOsaidLink(markdown??autolink??plain) ? (label===undefined?'':omitOsaidLinks(label)) : match);
 }
 
+// Bare words with dots are ambiguous. Recognize common site suffixes while
+// leaving everyday filenames such as answer.mjs and notes.md alone.
+const bareHost = String.raw`(?:[a-zA-Z0-9-]+\.)+(?:com|org|net|edu|gov|mil|int|info|biz|name|app|dev|xyz|online|site|tech|news|museum|coop|xn--[a-z0-9-]+|(?!(?:js|md|py|sh|so|ts)\b)[a-z]{2})(?![\w-]|\.[\w-])`;
+const urlStart = String.raw`(?:https?:)?\/\/`;
+const destination = String.raw`(?:[^\s<>()\u0060"\\]|\((?:[^\s<>()\u0060"\\]|\([^\s<>()\u0060"\\]*\))*\))+`;
+const urlBody = String.raw`(?:\[[^\s<>[\]]*\]|[^\s<>"\u0060[\]])`;
+const inlineDestination = new RegExp(String.raw`^${destination}$`);
+// Avoid interpreting the // in other schemes (such as ftp://) as HTTPS.
+const plainUrl = String.raw`(?:https?:\/\/|(?<!:)\/\/)${urlBody}+|${bareHost}(?::\d+)?(?:[/?#]${urlBody}*)?`;
+const standaloneUrl = new RegExp(String.raw`^(?:${plainUrl})$`, 'i');
+const replyLinks = new RegExp([
+  '(\x60{3,}[\\s\\S]*?(?:\x60{3,}|$)|(\x60+)[^\\n]*?\\2(?!\x60))',
+  String.raw`\[([^\]\n]*)\]\((?:<((?:${urlStart}|${bareHost})[^\s<>]*)>|((?=${urlStart}|${bareHost})${destination}))(?:[ \t]+"[^"\n]*")?\)`,
+  String.raw`<(${urlStart}[^\s<>]+)>`,
+  String.raw`(?<![\w./@-])(${plainUrl})`,
+  '@',
+].join('|'), 'gi');
+const rawLabel = new RegExp(String.raw`${urlStart}|(?<![\w.@])${bareHost}`, 'i');
+const unping = text=>text.replaceAll('@','@\u200b');
+
+function formatFactbotLinks(text, omitInternal) {
+  return text.replace(replyLinks, (match,code,ticks,label,wrapped,markdown,autolink,plain)=>{
+    if (match==='@') return unping(match);
+    if (code) {
+      if (ticks) {
+        const value=code.slice(ticks.length,-ticks.length).trim();
+        if (standaloneUrl.test(value)) {
+          const formatted=formatFactbotLinks(value,omitInternal);
+          if (formatted!==value) return formatted;
+        }
+      }
+      return unping(omitInternal ? omitOsaidLinks(code) : code);
+    }
+    let target=wrapped??markdown??autolink??plain;
+    let suffix='';
+    if (plain) {
+      // Strip sentence punctuation and unmatched closing parentheses only.
+      let balance=(plain.match(/\(/g)?.length??0)-(plain.match(/\)/g)?.length??0);
+      while (/[.,!?;:']$/.test(target) || (balance<0 && target.endsWith(')'))) {
+        const last=target.at(-1);
+        if (last===')') balance++;
+        suffix=last+suffix;
+        target=target.slice(0,-1);
+      }
+    }
+    const href=target.startsWith('//') ? 'https:'+target :
+      /^https?:\/\//i.test(target) ? target : 'https://'+target;
+    let url;
+    try { url=new URL(href); } catch { return unping(match); }
+    if (omitInternal && isOsaidLink(href))
+      return (label===undefined?'':formatFactbotLinks(label,true))+suffix;
+    // A bare uppercase .NET suffix often names a .NET library.
+    if (plain && /^[\w.-]+\.NET$/.test(target)) return match;
+    const site=url.hostname.replace(/^www\.|\.$/g,'');
+    const fallback=site.replace(/\.[^.]+$/,'').replaceAll('.',' ') || site;
+    const title=label?.trim() && !rawLabel.test(label) ? label : fallback;
+    // Keep an existing link's valid destination and optional hover title.
+    if (label===title && target===href)
+      return '['+unping(title)+match.slice(label.length+1);
+    const link=inlineDestination.test(href) ? href : '<'+href+'>';
+    return '['+unping(title)+']('+link+')'+suffix;
+  }).trim();
+}
 
 const route={runtime:'opencode', model:'deepseek/deepseek-v4.1-flash-1214'};
 
@@ -293,9 +356,9 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
     throw new SourceReadError('Selected documents exceed the complete-read context budget');
 
   function format(content) {
-    const text=(osaid ? omitOsaidLinks(content) : content).trim();
+    const text=fact ? formatFactbotLinks(content,osaid) : unping(content.trim());
     if (!text) throw new Error('incomplete answer');
-    return text.replaceAll('@','@\u200b');
+    return text;
   }
   if (!tool) {
     const options={...packet,...web,messages};

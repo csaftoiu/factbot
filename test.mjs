@@ -83,11 +83,21 @@ test('Flash 1214 uses one prompt, web tools and neutralizes pings',async t=>{
     assert.doesNotMatch(prompt,/grok|xai|X tools|deployment overrides/i);
     assert.deepEqual(data.tools.map(t=>t.type),['openrouter:web_search','openrouter:web_fetch']);
     assert.equal(data.max_tool_calls,6);
-    return Response.json({choices:[{finish_reason:'stop',message:{content:'@all @channel'}}]});
+    return Response.json({choices:[{finish_reason:'stop',message:{content:fact
+      ? 'Try spacexsi.com, or <https://x.ai>. See [Guide](https://example.com/@guide/Topic_(A)?q=1&n=2) and ' +
+        '[EXAMPLE.ORG](https://example.org/help). (https://docs.example.com/Topic_(A)?ids[]=1). ' +
+        'Source:https://example.org/a. `https://example.com`, `x.ai`. ' +
+        '@all, mail person@example.net, and see `fetch(https://x.ai)`, `answer.mjs` and notes.md.'
+      : '@all @channel'}}]});
   });
   await assert.rejects(answer('current news',[],[],'factbot'),{code:'ENOENT'});
   writeFileSync(dir+'/openrouter','dedicated\n');
-  assert.doesNotMatch(await answer('current news',[],[],'factbot'),/@\w/);
+  assert.equal(await answer('current news',[],[],'factbot'),
+    'Try [spacexsi](https://spacexsi.com), or [x](https://x.ai). ' +
+    'See [Guide](https://example.com/@guide/Topic_(A)?q=1&n=2) and [example](https://example.org/help). ' +
+    '([docs example](https://docs.example.com/Topic_(A)?ids[]=1)). ' +
+    'Source:[example](https://example.org/a). [example](https://example.com), [x](https://x.ai). ' +
+    '@\u200ball, mail person@\u200bexample.net, and see `fetch(https://x.ai)`, `answer.mjs` and notes.md.');
   writeFileSync(dir+'/openrouter','exhausted');
   await assert.rejects(answer('current news',[],[],'factbot'),/HTTP 402/);
   assert.equal(picks,0);
@@ -380,6 +390,18 @@ test('Grok corpus replays all 100 mentions without leaking future answers',async
     if (reply===null) throw new DOMException('Timed out','TimeoutError');
     return Response.json({choices:[{finish_reason:'stop',message:{content:reply}}]});
   });
+  const formattedLinks={
+    '001':{'FWD.us':'[fwd](https://FWD.us)'},
+    '022':{'mediaite.com/media/tv/you-dont-go-full-bondi-joe-scarborough-warns-pete-hegseth-how-petulant-hearing-flex-may-backfire/':
+      '[mediaite](https://mediaite.com/media/tv/you-dont-go-full-bondi-joe-scarborough-warns-pete-hegseth-how-petulant-hearing-flex-may-backfire/)'},
+    '025':{'bls.gov/web/empsit/cpssigsuma.pdf':'[bls](https://bls.gov/web/empsit/cpssigsuma.pdf)',
+      'bls.gov/cpi/technical-notes/':'[bls](https://bls.gov/cpi/technical-notes/)'},
+    '034':{'nber.org/papers/w27538':'[nber](https://nber.org/papers/w27538)'},
+    '044':{'X.com':'[x](https://X.com)'},
+    '075':{'bls.gov/news.release/archives/cpi_01152025.htm':'[bls](https://bls.gov/news.release/archives/cpi_01152025.htm)',
+      'bls.gov/news.release/archives/empsit_02072025.htm':'[bls](https://bls.gov/news.release/archives/empsit_02072025.htm)'},
+    '085':{'Dictionary.com':'[dictionary](https://Dictionary.com)'},
+  };
   for (const c of cases) {
     const time=Date.parse(c.timestamp);
     t.mock.timers.setTime(time);
@@ -400,6 +422,10 @@ test('Grok corpus replays all 100 mentions without leaking future answers',async
     const {date,background}=JSON.parse(packet.messages[1].content);
     assert.equal(date,c.timestamp,c.case);
     assert.deepEqual(background.thread.map(p=>p.text),thread.map(p=>p.text.slice(0,1200)),c.case);
-    assert.deepEqual(posts,[reply===null ? 'I couldn’t get a complete answer from DeepSeek. Please try again.' : reply.trim().replaceAll('@','@\u200b')],c.case);
+    let expected=reply===null ? 'I couldn’t get a complete answer from DeepSeek. Please try again.' :
+      reply.trim().replaceAll('@','@\u200b');
+    for (const [raw,formatted] of Object.entries(formattedLinks[c.case]??{}))
+      expected=expected.replaceAll(raw,formatted);
+    assert.deepEqual(posts,[expected],c.case);
   }
 });
