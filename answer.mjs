@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {toolInstruction, toolReply, wrapReply} from './tool-mode.mjs';
 
 const factbotPrompt = readFileSync(new URL('./factbot.txt', import.meta.url), 'utf8');
+const factbotPublicPrompt = readFileSync(new URL('./factbot-public.txt', import.meta.url), 'utf8');
 const web = {tools:[{type:'openrouter:web_search'},{type:'openrouter:web_fetch'}], max_tool_calls:6};
 
 const osaidPrompt = '\n\nLimit the entire reply to two short sentences and 550 characters. ' +
@@ -227,7 +228,11 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   const prompt=factbotPrompt.replace('@factbot','@'+handle)+(osaid?osaidPrompt:'');
   const user={role:'user',content:JSON.stringify({date,channel,thread,question,...(context.length?{osaidSources:context}:{})})};
   const packet={max_tokens:512,...(osaid?noCompression:{})};
-  const messages=[{role:'system',content:prompt},user];
+  const messages=publicTurnId ? [
+    {role:'system',content:factbotPublicPrompt},
+    {role:'user',content:JSON.stringify({date,background:{channel,thread}})},
+    {role:'user',content:question},
+  ] : [{role:'system',content:prompt},user];
   // UTF-8 bytes conservatively bound input tokens, leaving space in the model's 1M window.
   if (context.length && Buffer.byteLength(JSON.stringify(messages)) > 900000)
     throw new SourceReadError('Selected documents exceed the complete-read context budget');

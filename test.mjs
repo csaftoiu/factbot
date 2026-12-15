@@ -270,7 +270,10 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
     const reply=replies.shift();
     return reply instanceof Response ? reply : Response.json(reply);
   });
-  const site={name:'rocky',me:'me',isPublic:async()=>true,recent:async()=>[],post:async(_,text)=>posts.push(text)};
+  const root={id:'root',user:'asker',room:'web',text:'What is WebAuthn?',time:1};
+  const prior={id:'prior',user:'me',room:'web',root:'root',text:'WebAuthn background answer',time:2};
+  const site={name:'rocky',me:'me',isPublic:async()=>true,recent:async()=>[],thread:async()=>[root,prior],
+    post:async(_,text)=>posts.push(text)};
   const onPost=responder(answerPublic,'factbot');
   const declined=choice('stop',null,{refusal:'private-refusal-fixture'});
   const providerError={...choice('stop',null),error:{code:403,message:'private-error-fixture'}};
@@ -292,11 +295,23 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
   for (const [index,[responses,outcomes,recoveryTokens]] of cases.entries()) {
     requests.length=usage.length=posts.length=diagnostics.length=0;
     replies=[...responses];
-    const msg={id:'private-post-id-'+index,user:'user'+index,room:'web',text:'@factbot private-question-fixture',time:4};
+    const latest=['Ty','Thanks! Is this true?','Is this true?'][index]??'private-question-fixture';
+    const msg={id:'private-post-id-'+index,user:'user'+index,room:'web',root:'root',text:'@factbot '+latest,time:4};
     await Promise.all([onPost(site,msg),onPost(site,msg)]);
     assert.equal(replies.length,0);
     assert.equal(requests.length,responses.length);
     assert.equal(requests[0].max_tokens,512);
+    const [system,background,current]=requests[0].messages;
+    assert.deepEqual(requests[0].messages.map(message=>message.role),['system','user','user']);
+    assert.match(system.content,/only thanks.*social remark/);
+    assert.doesNotMatch(system.content,/Answer the question field|Your reply is a news alert|WebAuthn/);
+    assert.deepEqual(JSON.parse(background.content).background,{
+      channel:[],thread:[
+        {speaker:'person 1',time:new Date(1).toISOString(),text:root.text},
+        {speaker:'bot',time:new Date(2).toISOString(),text:prior.text},
+      ],
+    });
+    assert.equal(current.content,latest);
     if (recoveryTokens) assert.deepEqual(requests[1],{...requests[0],max_tokens:recoveryTokens});
     assert.deepEqual(usage.map(report=>[report.account_id,report.ok,report.output_tokens]),
       responses.map((response,i)=>['openrouter:factbot',outcomes[i]==='success',response instanceof Response ? undefined : 105]));
@@ -322,6 +337,9 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
   await assert.rejects(answer('private-question-fixture',[],[],'factbot'),/incomplete answer/);
   assert.equal(requests.length,1);
   assert.deepEqual(usage.map(report=>report.ok),[false]);
+  assert.equal(requests[0].messages.length,2);
+  assert.equal(JSON.parse(requests[0].messages[1].content).question,'private-question-fixture');
+  assert.match(requests[0].messages[0].content,/Answer the question field/);
   assert.deepEqual(diagnostics,[]);
   const msg={id:'private-post-id-credentials',user:'credentials',room:'web',text:'@factbot private-question-fixture',time:4};
   rmSync(dir+'/openrouter');
