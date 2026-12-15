@@ -1,4 +1,4 @@
-# @osaidbot
+# @factbot
 
 Standalone Node 24+ public channel assistant for Mattermost and Rocket.Chat. No npm dependencies. Mention @osaidbot with a question. Mention it again in the thread to follow up. Its public thread replies are visible to everyone.
 
