@@ -1,7 +1,9 @@
+import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {toolInstruction, toolReply, wrapReply} from './tool-mode.mjs';
 
 const factbotPrompt = readFileSync(new URL('./factbot.txt', import.meta.url), 'utf8');
+const factbotPublicPrompt = readFileSync(new URL('./factbot-public.txt', import.meta.url), 'utf8');
 const web = {tools:[{type:'openrouter:web_search'},{type:'openrouter:web_fetch'}], max_tool_calls:6};
 
 const osaidPrompt = '\n\nLimit the entire reply to two short sentences and 550 characters. ' +
@@ -43,11 +45,12 @@ function omitOsaidLinks(text) {
 
 const route={runtime:'opencode', model:'deepseek/deepseek-v4.1-flash-1214'};
 
-async function request(url, key, body, timeout, signal) {
+async function request(url, key, body, timeout, signal, onStatus) {
   const response=await fetch(url, {
     method:'POST', headers:{Authorization:'Bearer '+key, 'Content-Type':'application/json'},
     signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout), redirect:'error', body:JSON.stringify(body)
   });
+  onStatus?.(response.status);
   if (!response.ok) throw new Error('HTTP '+response.status);
   return response.json();
 }
@@ -64,18 +67,84 @@ function answerText(choice) {
   return text;
 }
 
-async function completion(accountId, key, kind, packet, parse, signal) {
+class PublicAnswerError extends Error {
+  constructor(outcome) {
+    super('incomplete answer');
+    this.outcome=outcome;
+  }
+}
+
+function publicAnswerText(choice, _usage, result) {
+  const reason=choice?.finish_reason;
+  if (reason==='content_filter' || choice?.message?.content_filter_results?.filtered)
+    throw new PublicAnswerError('filter');
+  if (reason==='refusal' || choice?.message?.refusal) throw new PublicAnswerError('refusal');
+  if (result?.error || choice?.error || reason==='error') throw new PublicAnswerError('provider_error');
+  if (!result || typeof result!=='object' || Array.isArray(result) ||
+      (result.choices!=null && !Array.isArray(result.choices)))
+    throw new PublicAnswerError('malformed');
+  if (choice==null) throw new PublicAnswerError('missing_choice');
+  if (reason==='length') throw new PublicAnswerError('length');
+  if (reason==='tool_calls' || (reason==='stop' && choice.message?.tool_calls?.length))
+    throw new PublicAnswerError('pending_tools');
+  if (reason!=='stop' || !choice.message || typeof choice.message!=='object' || Array.isArray(choice.message))
+    throw new PublicAnswerError('malformed');
+  const content=choice.message.content;
+  if (content==null) throw new PublicAnswerError('blank');
+  if (typeof content!=='string') throw new PublicAnswerError('malformed');
+  if (!content.trim()) throw new PublicAnswerError('blank');
+  return content.trim();
+}
+
+const publicFinishReasons=new Set(['stop','length','tool_calls','content_filter','error','refusal']);
+const nativeFinishReasons=new Set([...publicFinishReasons,'stop_sequence','end_turn','max_tokens','tool_use','STOP','MAX_TOKENS','SAFETY']);
+const safeReason=(value,allowed)=>value==null ? null : allowed.has(value) ? value : 'other';
+
+function completionFailure(error,status) {
+  if (error instanceof PublicAnswerError) return error.outcome;
+  if (status!=null && (status<200 || status>=300)) return 'http';
+  if (error?.name==='TimeoutError') return 'timeout';
+  if (status!=null && error instanceof SyntaxError) return 'invalid_json';
+  return 'transport';
+}
+
+function logPublicCompletion(result, status, {turnId,attempt}, outcome) {
+  const choice=result?.choices?.[0];
+  const usage=result?.usage;
+  const count=value=>Number.isSafeInteger(value) && value>=0 ? value : null;
+  const error=result?.error ?? choice?.error;
+  const log=outcome==='success' ? console.log : console.warn;
+  log('factbot public completion',JSON.stringify({
+    turnId, attempt, outcome, status:status??null,
+    generationId:typeof result?.id==='string' && /^gen-[a-zA-Z0-9_-]{1,128}$/.test(result.id) ? result.id : null,
+    finishReason:safeReason(choice?.finish_reason,publicFinishReasons),
+    nativeFinishReason:safeReason(choice?.native_finish_reason,nativeFinishReasons),
+    errorCode:count(error?.code),
+    choices:Array.isArray(result?.choices) ? result.choices.length : null,
+    textChars:typeof choice?.message?.content==='string' ? choice.message.content.trim().length : 0,
+    toolCalls:Array.isArray(choice?.message?.tool_calls) ? choice.message.tool_calls.length : null,
+    serverToolCalls:count(usage?.server_tool_use_details?.tool_calls_requested),
+    outputTokens:count(usage?.completion_tokens),
+    reasoningTokens:count(usage?.completion_tokens_details?.reasoning_tokens),
+  }));
+}
+
+async function completion(accountId, key, kind, packet, parse, signal, publicAttempt) {
   const start=Date.now();
-  let usage,ok=false;
+  let result,status,usage,outcome,ok=false;
   try {
-    const result=await request('https://openrouter.ai/api/v1/chat/completions',key,{
+    result=await request('https://openrouter.ai/api/v1/chat/completions',key,{
       model:route.model, reasoning:{enabled:false}, ...packet
-    },signal ? 135000 : 45000,signal);
-    usage=result.usage;
-    const value=parse(result.choices?.[0],usage);
+    },signal ? 135000 : 45000,signal,publicAttempt ? code=>{status=code} : undefined);
+    usage=publicAttempt ? result?.usage : result.usage;
+    const value=parse(result?.choices?.[0],usage,result);
     ok=true;
     return value;
+  } catch (error) {
+    if (publicAttempt) outcome=completionFailure(error,status);
+    throw error;
   } finally {
+    if (publicAttempt) logPublicCompletion(result,status,publicAttempt,ok?'success':outcome);
     const cached=usage?.prompt_tokens_details?.cached_tokens??0;
     const report=router('/used',{...route,account_id:accountId,kind,ok,seconds:(Date.now()-start)/1000,
       input_tokens:usage ? usage.prompt_tokens-cached : null,output_tokens:usage?.completion_tokens,
@@ -123,15 +192,26 @@ async function selectSources(question, thread, sources, accountId, key, signal) 
   }
 }
 
-export async function answer(question, thread, channel, handle='osaidbot', sources, tool) {
+export function answerPublic(question, thread, channel, _handle, turnId) {
+  return answer(question,thread,channel,'factbot',undefined,undefined,{publicTurnId:turnId??randomUUID()});
+}
+
+export async function answer(question, thread, channel, handle='osaidbot', sources, tool, {publicTurnId}={}) {
   const date=new Date().toISOString().slice(0,10);
   const osaid=handle==='factbot' && sources!==undefined;
   // A capped Factbot key must never spill into the shared pool.
-  const {account_id,env}=handle==='factbot'
-    ? {account_id:'openrouter:factbot',env:{OPENROUTER_API_KEY:
-        readFileSync(process.env.CREDENTIALS_DIRECTORY+'/openrouter','utf8').trim()}}
-    : await router('/pick',route);
-  if (!env?.OPENROUTER_API_KEY) throw new Error('No account available');
+  let account;
+  try {
+    account=handle==='factbot'
+      ? {account_id:'openrouter:factbot',env:{OPENROUTER_API_KEY:
+          readFileSync(process.env.CREDENTIALS_DIRECTORY+'/openrouter','utf8').trim()}}
+      : await router('/pick',route);
+    if (!account.env?.OPENROUTER_API_KEY) throw new Error('No account available');
+  } catch (error) {
+    if (publicTurnId) throw new PublicAnswerError('credentials');
+    throw error;
+  }
+  const {account_id,env}=account;
   const key=env.OPENROUTER_API_KEY;
   const budget=tool?.budget;
   let context=[];
@@ -148,7 +228,11 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   const prompt=factbotPrompt.replace('@factbot','@'+handle)+(osaid?osaidPrompt:'');
   const user={role:'user',content:JSON.stringify({date,channel,thread,question,...(context.length?{osaidSources:context}:{})})};
   const packet={max_tokens:512,...(osaid?noCompression:{})};
-  const messages=[{role:'system',content:prompt},user];
+  const messages=publicTurnId ? [
+    {role:'system',content:factbotPublicPrompt},
+    {role:'user',content:JSON.stringify({date,background:{channel,thread}})},
+    {role:'user',content:question},
+  ] : [{role:'system',content:prompt},user];
   // UTF-8 bytes conservatively bound input tokens, leaving space in the model's 1M window.
   if (context.length && Buffer.byteLength(JSON.stringify(messages)) > 900000)
     throw new SourceReadError('Selected documents exceed the complete-read context budget');
@@ -158,7 +242,22 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
     if (!text) throw new Error('incomplete answer');
     return text.replaceAll('@','@\u200b');
   }
-  if (!tool) return completion(account_id,key,'answer',{...packet,...web,messages},choice=>format(answerText(choice)));
+  if (!tool) {
+    const options={...packet,...web,messages};
+    if (!publicTurnId)
+      return completion(account_id,key,'answer',options,choice=>format(answerText(choice)));
+
+    const completePublic=(max_tokens, attempt)=>completion(account_id,key,'answer',
+      {...options,max_tokens},publicAnswerText,undefined,{turnId:publicTurnId,attempt});
+    try {
+      return format(await completePublic(packet.max_tokens,1));
+    } catch (error) {
+      if (!(error instanceof PublicAnswerError) || !['blank','pending_tools','length'].includes(error.outcome))
+        throw error;
+      const maxTokens=error.outcome==='length' ? packet.max_tokens*2 : packet.max_tokens;
+      return format(await completePublic(maxTokens,2));
+    }
+  }
 
   const complete=(messages, options, signal)=>completion(account_id,key,'answer',
     {...packet,...options,messages},(choice,usage)=>{
@@ -173,7 +272,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   const wrapMessages=[{role:'system',content:wrapPrompt},user];
   const content=tool.budget.signal.aborted
     ? await wrapReply(complete,wrapMessages)
-    : await toolReply({request:complete,messages:[{role:'system',content:prompt+toolInstruction},user],
+    : await toolReply({request:complete,messages:[{role:'system',content:prompt+toolInstruction()},user],
       wrapMessages,web,budget:tool.budget});
   return format(content);
 }
@@ -234,11 +333,14 @@ export function responder(generate,handle='osaidbot') {
       if (!question) reply = `Mention @${handle} with a question. Your question and recent public ${fact?'channel and ':''}thread text go to DeepSeek Flash via OpenRouter.`;
       else if (question.length>6000) reply = 'Please shorten the question to 6,000 characters.';
       else {
+        const turnId=fact ? randomUUID() : null;
+        let stage='history';
         try {
           if (fact) {
             const [thread,channel]=await background(site,msg);
             if (!await site.isPublic(msg.room)) return;
-            reply=await generate(question,thread,channel,handle);
+            stage='generation';
+            reply=await generate(question,thread,channel,handle,turnId);
           } else {
             const earlier = msg.root ? (await site.thread(msg))
               .filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && p.text)
@@ -248,7 +350,10 @@ export function responder(generate,handle='osaidbot') {
             reply = await generate(question,context);
           }
         } catch (err) {
-          console.error(site.name, 'answer failed', err.name);
+          if (fact) {
+            const outcome=err instanceof PublicAnswerError && err.outcome==='credentials' ? 'credentials' : stage;
+            console.error('factbot public answer failed',JSON.stringify({turnId,outcome}));
+          } else console.error(site.name, 'answer failed', err.name);
           reply = 'I couldn’t get a complete answer from DeepSeek. Please try again.';
         }
       }

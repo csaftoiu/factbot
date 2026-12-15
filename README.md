@@ -12,7 +12,7 @@ Each question starts a fresh request to OpenRouter’s DeepSeek Flash model (`de
 
 Factbot uses Mattermost account IDs locally for access checks and speaker attribution. The model payload contains text and timestamps. It excludes account IDs and attachment files. Public message text can itself contain personal information. Factbot keeps no transcript, and provider processing is separate.
 
-The model can make up to six [web search](https://openrouter.ai/tool/web-search/) and [page fetch](https://openrouter.ai/tool/web-fetch/) calls combined per answer. External providers may receive model-generated queries or URLs based on the public conversation. Tool costs count toward OpenRouter usage.
+The model can make up to six [web search](https://openrouter.ai/tool/web-search/) and [page fetch](https://openrouter.ai/tool/web-fetch/) calls combined per attempt. Factbot retries once after a blank reply, a pending tool call, or a reply cut short by the token limit. A retry can incur the cost of a second OpenRouter request and its tool calls. External providers may receive model-generated queries or URLs based on the public conversation. Tool costs count toward OpenRouter usage.
 
 Web and General share a daily OpenRouter spending limit and a rate limit of four simultaneous requests, 30 per minute overall, and one per sender per five seconds. Factbot skips mentions over those rate limits and relies on live WebSocket events.
 
@@ -27,4 +27,4 @@ Factbot requires Node.js 24+ and has no npm dependencies.
 
 ## License and attribution
 
-This repository is licensed under the [GNU Affero General Public License, version 3](LICENSE). The [Factbot system prompt](factbot.txt) adapts xAI’s [published X bot prompt](https://github.com/xai-org/grok-prompts/blob/a7c186f5ccac95875c0041aed60398f6ecb6d6c7/ask_grok_system_prompt.j2) under the same license. Factbot has no X integration or affiliation with xAI.
+This repository is licensed under the [GNU Affero General Public License, version 3](LICENSE). The [public Factbot system prompt](factbot-public.txt) adapts xAI’s [published X bot prompt](https://github.com/xai-org/grok-prompts/blob/a7c186f5ccac95875c0041aed60398f6ecb6d6c7/ask_grok_system_prompt.j2) under the same license. Factbot has no X integration or affiliation with xAI.

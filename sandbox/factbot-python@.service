@@ -10,6 +10,7 @@ StandardInput=socket
 StandardOutput=null
 StandardError=null
 DynamicUser=yes
+User=factbot-python-worker
 MountAPIVFS=no
 ProtectSystem=strict
 ProtectHome=yes
