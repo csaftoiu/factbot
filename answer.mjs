@@ -213,8 +213,9 @@ export function answerPublic(question, thread, channel, _handle, turnId) {
 }
 
 export async function answer(question, thread, channel, handle='osaidbot', sources, tool, {publicTurnId}={}) {
-  const date=new Date().toISOString().slice(0,10);
   const fact=handle==='factbot';
+  const now=new Date().toISOString();
+  const date=fact ? now : now.slice(0,10);
   const osaid=fact && sources!==undefined;
   // A capped Factbot key must never spill into the shared pool.
   let account;
@@ -260,7 +261,9 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
       selectionOutcome='aborted';
     }
   }
-  const packet={max_tokens:512,...(osaid?noCompression:{})};
+  const packet=fact
+    ? {max_tokens:8192,reasoning:{enabled:true,exclude:true},...(osaid?noCompression:{})}
+    : {max_tokens:512};
   const prompt=factbotPrompt+(osaid?osaidPrompt:'');
   const factbotMessages=(system, evidence)=>[
     {role:'system',content:system},

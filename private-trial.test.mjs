@@ -128,6 +128,7 @@ test('Jev sends only the question and all pointers in groups of twenty, then sho
 });
 
 test('only the private OSAI path suppresses internal links, with or without sources', async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,15,12,30,45)});
   const dir=mkdtempSync(tmpdir()+'/factbot-trial-');
   t.after(()=>rmSync(dir,{recursive:true}));
   writeFileSync(dir+'/openrouter','dedicated');
