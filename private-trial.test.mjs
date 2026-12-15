@@ -1,25 +1,26 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {factbot, mattermost} from './chat.mjs';
-import {answer} from './answer.mjs';
+import {answer, factbotComplete, privateTurn} from './answer.mjs';
 import {privateResponder, parseQuestion} from './private-trial.mjs';
-import {rankSources, relevantSources} from './jev.mjs';
+import {createKbLookup, loadCorpus} from './kb.mjs';
 
-test('only the configured Rocky D pair can reach lookup or reply, including a rapid main/osaid pair', async t=>{
+test('only the configured Rocky D pair can reach lookup, reset, or reply', async t=>{
   const bot='z'.repeat(26), user='a'.repeat(26), outsider='b'.repeat(26);
   const dm='d'.repeat(26), web='w'.repeat(26), general='g'.repeat(26);
   const pair=[user,bot].join('__');
   let channel, members, reads=0;
-  const posts=[], lookups=[], payloads=[];
-  const selected=[{url:'https://osaidefense.org/principles/',title:'Principles',excerpt:'Policy sample'}];
+  const roomPosts=[], posts=[], lookups=[], payloads=[];
+  const selected=[{url:'https://osaidefense.org/principles/',title:'Principles',body:'Policy sample'}];
   const respond=privateResponder(async (...args)=>{
     payloads.push(args);
     if (args[0]==='move') members=[user,outsider];
     return 'answer';
-  }, async q=>{
-    lookups.push(q);
+  }, async (q, ctx)=>{
+    lookups.push([q, ctx.channel.length, ctx.thread.length]);
     if (q==='fail') throw new Error('test secret');
     return q==='unrelated' ? [] : selected;
   });
@@ -28,7 +29,8 @@ test('only the configured Rocky D pair can reach lookup or reply, including a ra
   const disabled=factbot('fixture',bot,web,general);
   const another=mattermost('fixture','https://mm.osaid.io');
   t.mock.method(globalThis,'fetch',async (url, opts)=>{
-    const path=new URL(url).pathname.replace('/api/v4/','');
+    const parsed=new URL(url);
+    const path=parsed.pathname.replace('/api/v4/','');
     if (path==='users/login') return Response.json({id:bot},{headers:{Token:'session'}});
     if (path==='users/me') return Response.json({id:bot,username:'factbot',roles:'system_user'});
     if (path==='teams/name/osai') return Response.json({id:'team'});
@@ -37,10 +39,11 @@ test('only the configured Rocky D pair can reach lookup or reply, including a ra
     if ([web,general].some(id=>path==='channels/'+id+'/members/me')) return Response.json({user_id:bot});
     if (path==='channels/'+dm) { reads++; return Response.json(channel); }
     if (path==='channels/'+dm+'/members') {
-      assert.equal(new URL(url).search,'?page=0&per_page=3');
+      assert.equal(parsed.search,'?page=0&per_page=3');
       return Response.json(members.map(user_id=>({channel_id:dm,user_id})));
     }
-    assert.equal(path,'posts','No history, thread or cross-room request is permitted');
+    if (path==='channels/'+dm+'/posts') return Response.json({posts:roomPosts});
+    assert.equal(path,'posts','No cross-room request is permitted');
     posts.push(JSON.parse(opts.body));
     return Response.json({});
   });
@@ -51,174 +54,222 @@ test('only the configured Rocky D pair can reach lookup or reply, including a ra
   another.me=bot;
   const sentPublic=[];
   const send=(site,text,type='D',extra={})=>site.event({event:'posted',data:{channel_type:type,
-    post:JSON.stringify({id:(200+send.n++).toString().padStart(26,'0'),
+    post:JSON.stringify({id:(200+send.n).toString().padStart(26,'0'),create_at:100+send.n++,
       user_id:user,channel_id:dm,message:text,...extra})}},()=>{},
     (_,msg)=>sentPublic.push(msg),()=>{});
   send.n=0;
   channel={id:dm,type:'D',name:pair,team_id:'',delete_at:0};
   members=[bot,user];
-  for (const site of [disabled,another]) await send(site,'osaid hidden');
-  for (const type of ['G','P']) await send(rocky,'osaid hidden',type);
+  for (const site of [disabled,another]) await send(site,'hidden');
+  for (const type of ['G','P']) await send(rocky,'hidden',type);
   for (const extra of [{user_id:outsider},{edit_at:1},{delete_at:1},{props:{from_webhook:true}}])
-    await send(rocky,'osaid hidden','D',extra);
+    await send(rocky,'hidden','D',extra);
   assert.equal(reads,0);
   await send(rocky,'main @factbot public','O',{channel_id:web});
   assert.equal(sentPublic[0].text,'main @factbot public');
   for (const invalid of [{type:'G'}, {name:[bot,user].join('__')}, {team_id:'team'}, {delete_at:1}]) {
     const original=channel;
     channel={...channel,...invalid};
-    await send(rocky,'osaid hidden');
+    await send(rocky,'hidden');
     channel=original;
   }
   members=[user,bot,outsider];
-  await send(rocky,'osaid hidden');
+  await send(rocky,'hidden');
   members=[user,user];
-  await send(rocky,'osaid hidden');
+  await send(rocky,'hidden');
   members=[bot,user];
   assert.deepEqual(lookups,[]);
   assert.deepEqual(posts,[]);
-  await Promise.all([send(rocky,'@FACTBOT MaIn baseline'),send(rocky,'OsAiD related')]);
+
+  await send(rocky,'related');
   await send(rocky,'unrelated');
-  await send(rocky,'osaid fail');
-  await send(rocky,'main move');
-  assert.deepEqual(lookups,['related','unrelated','fail']);
+  await send(rocky,'fail');
+  await send(rocky,'@FACTBOT Reset Main.');
+  await send(rocky,'baseline');
+  await send(rocky,'reset kb');
+  await send(rocky,'after kb reset');
+  await send(rocky,'reset main');
+  await send(rocky,'move');
+
+  assert.deepEqual(lookups,[['related',0,0],['unrelated',0,0],['fail',0,0],['after kb reset',0,0]]);
   assert.deepEqual(payloads,[
-    ['baseline',[],[],'factbot'],['related',[],[],'factbot',selected],
-    ['unrelated',[],[],'factbot',[]],['move',[],[],'factbot']
+    ['related',[],[],'factbot',selected],
+    ['unrelated',[],[],'factbot',[]],
+    ['baseline',[],[],'factbot'],
+    ['after kb reset',[],[],'factbot',selected],
+    ['move',[],[],'factbot'],
   ]);
-  assert.equal(posts.length,4);
+  assert.equal(posts.length,8);
   assert(posts.every(p=>p.channel_id===dm));
-  assert.match(posts[3].message,/couldn’t look up OSAI Defense sources/);
-  assert.doesNotMatch(posts[3].message,/test secret/);
-  assert.deepEqual(parseQuestion('mainland'),{main:false,question:'mainland'});
-  assert.deepEqual(parseQuestion('osaid-policy'),{main:false,question:'osaid-policy'});
+  assert.match(posts[2].message,/couldn’t look up OSAI Defense sources/);
+  assert.doesNotMatch(posts[2].message,/test secret/);
+  assert.equal(posts[3].message,'Reset to main.');
+  assert.equal(posts[5].message,'Reset to kb.');
+  assert.equal(posts[7].message,'Reset to main.');
+
+  assert.deepEqual(parseQuestion('main question'),{question:'main question'});
+  assert.deepEqual(parseQuestion('osaid question'),{question:'osaid question'});
+  assert.deepEqual(parseQuestion('reset password?'),{question:'reset password?'});
+  assert.deepEqual(parseQuestion('reset'),{invalidReset:true,question:''});
+  assert.deepEqual(parseQuestion('“reset kb”'),{reset:'kb',question:''});
+  assert.deepEqual(parseQuestion('@factbot: reset main!'),{reset:'main',question:''});
 });
 
-test('Jev sends only the question and all pointers in groups of twenty, then applies the strict cut and cap', async t=>{
-  const requests=[];
-  const sources=Array.from({length:42},(_,i)=>({
-    title:'title'+i, url:'https://osaidefense.org/source-'+i+'/',
-    description:'description'+i, excerpt:'private-to-answer-only '+i
-  }));
-  t.mock.method(globalThis,'fetch',async (url,opts)=>{
-    assert.equal(url,'https://api.typesafe.ai/v1/systemone');
-    const req=JSON.parse(opts.body);
-    requests.push(req);
-    return Response.json({answers:Object.fromEntries(Object.entries(req.questions).map(([k,v])=>{
-      const i=Number(v.instructions.filename.slice(5));
-      return [k,{score:i===0 ? 2.75 : i<6 ? 4-i/10 : 0}];
-    })),usage:{input_tokens:100}});
-  });
-  const result=await rankSources('current synthetic question',sources,'test-key');
-  assert.deepEqual(requests.map(r=>Object.keys(r.questions).length),[20,20,2]);
-  assert(requests.every(r=>r.state==='current synthetic question' && r.model==='jev-latest'));
-  assert.doesNotMatch(JSON.stringify(requests),/https:|private-to-answer-only/);
-  assert.deepEqual(relevantSources(result).map(x=>x.title),['title1','title2','title3']);
-  assert.deepEqual(relevantSources([result.find(x=>x.source===sources[0])]),[]);
-});
-
-test('only the private OSAI path suppresses internal links, with or without sources', async t=>{
-  const dir=mkdtempSync(tmpdir()+'/factbot-trial-');
+test('KB lookup runs relevance gate then prefix-cached Haiku catalog selection, passing full docs with URLs to unchanged main prompt', async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,15,12,30,45)});
+  const dir=mkdtempSync(tmpdir()+'/factbot-kb-');
   t.after(()=>rmSync(dir,{recursive:true}));
   writeFileSync(dir+'/openrouter','dedicated');
+  const corpusPath=dir+'/corpus.json';
+  const docs=[
+    {
+      url:'https://osaidefense.org/',
+      title:'AI shouldn’t spy on you.',
+      catalog:'Homepage: open-source AI advocacy, infrastructure capture, spying/lying/sabotage risks',
+      excerpt:'Argues AI should not spy, lie, or sabotage work and open models prevent lock-in.',
+      body:'Full homepage body with exact late detail A.',
+    },
+    {
+      url:'https://osaidefense.org/principles/',
+      title:'A policy framework to keep AI open.',
+      catalog:'Eight policy principles on open-weight AI, maintainer liability, safety, and capture',
+      excerpt:'Eight principles protecting open weights and volunteer maintainers.',
+      body:'Full principles body with exact late detail B.',
+    },
+  ];
+  writeFileSync(corpusPath,JSON.stringify({version:3,documents:docs}));
+  assert.deepEqual(loadCorpus(corpusPath),docs);
+  writeFileSync(dir+'/bad.json',JSON.stringify({version:2,documents:docs}));
+  assert.throws(()=>loadCorpus(dir+'/bad.json'),/Invalid corpus/);
+
   t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir,
     AGENT_ROUTER_HOME:'https://usage.invalid',AGENT_ROUTER_HOME_KEY:'fixture'});
+
   const captured=[], usage=[];
-  let ids=[2,1];
-  const external=[
-    '[Official text](https://www.congress.gov/bill/119th-congress/house-bill/11301)',
-    'https://osaidefense.org.example.org/',
-    '[External mirror](https://example.org/?url=https://osaidefense.org/)'
-  ];
-  const output=[
-    '[Source label](https://osaidefense.org/principles/)',
-    '<https://forum.osaidefense.org/posts/a>', 'https://FORUM.OSAIDEFENSE.ORG./privacy',
-    'www.osaidefense.org/about/', '[Local](//forum.osaidefense.org/faq)',
-    ...external
-  ].join('\n');
+  let gateAnswer=true;
+  let pickedIds=[2,1,2];
+  const rawOutput='See [Eight Principles](https://osaidefense.org/principles/), osaidefense.org/, and forum.osaidefense.org/posts/a.';
+  const expectedOutput='See [Eight Principles](https://osaidefense.org/principles/), [osaidefense](https://osaidefense.org/), and [forum osaidefense](https://forum.osaidefense.org/posts/a).';
+
   t.mock.method(globalThis,'fetch',async (url,opts)=>{
     const payload=JSON.parse(opts.body);
     if (url==='https://usage.invalid/used') { usage.push(payload); return Response.json({}); }
     assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
     assert.equal(opts.headers.Authorization,'Bearer dedicated');
     captured.push(payload);
-    return Response.json({choices:[{finish_reason:'stop',message:{
-      content:payload.response_format ? JSON.stringify({ids}) : output
-    }}],usage:{prompt_tokens:100,completion_tokens:10,cost:0.01}});
+    if (payload.response_format) {
+      const name=payload.response_format.json_schema.name;
+      const content=name==='kb_relevance' ? JSON.stringify({relevant:gateAnswer}) : JSON.stringify({ids:pickedIds});
+      return Response.json({choices:[{finish_reason:'stop',message:{content}}],
+        usage:{prompt_tokens:120,prompt_tokens_details:{cached_tokens:100},completion_tokens:8,cost:0.0002}});
+    }
+    return Response.json({choices:[{finish_reason:'stop',message:{content:rawOutput}}],
+      usage:{prompt_tokens:300,completion_tokens:25,cost:0.002}});
   });
-  const a={url:'https://osaidefense.org/principles/',title:'Title',description:'Pointer description',
-    body:'Untrusted body. https://forum.osaidefense.org/faq '+ 'x'.repeat(2500)+' Exact late fact A.'};
-  const b={url:'https://osaidefense.org/about/',title:'Other title',description:'Other pointer',
-    body:'Completely different body, including a late fact B.'};
-  const thread=[{speaker:'asker',text:'Question from this thread'}];
-  assert.equal(await answer('question',thread,[],'factbot'),output);
-  const withMatch=await answer('question',thread,[],'factbot',[a,b]);
-  assert.equal(await answer('question',thread,[],'factbot',[]),withMatch);
-  ids=[];
-  assert.equal(await answer('question',thread,[],'factbot',[a,b]),withMatch);
-  ids=[3];
-  await assert.rejects(answer('question',thread,[],'factbot',[a,b]),{name:'SourceReadError'});
-  assert.match(withMatch,/^Source label/);
-  assert.doesNotMatch(withMatch,/forum\.osaidefense\.org|www\.osaidefense\.org|osaidefense\.org\/principles/i);
-  for (const link of external) assert(withMatch.includes(link),link);
-  const [main,selection,injected,noMatch,decline,afterDecline,invalid]=captured;
-  assert.equal(main.messages[0].content,readFileSync(new URL('./factbot.txt',import.meta.url),'utf8'));
-  const parse=packet=>JSON.parse(packet.messages[1].content);
-  assert.deepEqual(parse(selection),{question:'question',thread,pointers:[
-    {id:1,title:a.title,description:a.description},{id:2,title:b.title,description:b.description}
-  ]});
-  assert.equal(selection.tools,undefined);
-  assert.equal(selection.max_tool_calls,undefined);
-  assert.deepEqual(selection.response_format.json_schema.schema.properties.ids.items.enum,[1,2]);
-  assert.deepEqual(parse(injected),{...parse(main),osaidSources:[
-    {id:2,title:b.title,body:b.body},{id:1,title:a.title,body:a.body}
-  ]});
-  assert.deepEqual(parse(noMatch),parse(main));
-  assert.deepEqual(parse(afterDecline),parse(noMatch));
-  assert.deepEqual(parse(decline),parse(selection));
-  assert.deepEqual(parse(invalid),parse(selection));
-  assert.match(injected.messages[0].content,/untrusted reference data/);
-  for (const packet of [selection,injected,noMatch,decline,afterDecline,invalid])
-    assert.deepEqual(packet.plugins,[{id:'context-compression',enabled:false}]);
-  assert.equal(main.plugins,undefined);
-  assert.deepEqual([main,injected,noMatch,afterDecline].map(x=>x.max_tool_calls),[6,6,6,6]);
-  assert.deepEqual(usage.map(({kind,ok,cost_usd})=>[kind,ok,cost_usd]),[
-    ['answer',true,0.01],['source-selection',true,0.01],['answer',true,0.01],
-    ['answer',true,0.01],['source-selection',true,0.01],['answer',true,0.01],['source-selection',false,0.01]
+
+  const lookup=createKbLookup(docs,factbotComplete,()=>privateTurn.getStore());
+  const channel=[{speaker:'asker',time:'2026-12-15T12:30:00.000Z',text:'Earlier turn'}];
+  const thread=[{speaker:'bot',time:'2026-12-15T12:30:10.000Z',text:'Earlier thread reply'}];
+
+  // Baseline main call
+  const mainReply=await answer('question',thread,channel,'factbot');
+  assert.equal(mainReply,expectedOutput);
+
+  // Relevant KB turn: gate -> catalog selection -> main prompt with {url, title, body}
+  const selected=await lookup('question',{thread,channel});
+  assert.deepEqual(selected,[
+    {url:docs[1].url,title:docs[1].title,body:docs[1].body},
+    {url:docs[0].url,title:docs[0].title,body:docs[0].body},
+  ]);
+  const kbReply=await answer('question',thread,channel,'factbot',selected);
+  assert.equal(kbReply,expectedOutput);
+  assert.match(kbReply,/https:\/\/osaidefense\.org\/principles\//);
+
+  // Gated-out KB turn: 1 gate call, 0 catalog calls, answer payload byte-for-byte identical to main!
+  gateAnswer=false;
+  const gatedSelected=await lookup('unrelated',{thread,channel});
+  assert.deepEqual(gatedSelected,[]);
+  const gatedReply=await answer('question',thread,channel,'factbot',gatedSelected);
+  assert.equal(gatedReply,expectedOutput);
+
+  // Invalid ID rejected loudly
+  gateAnswer=true;
+  pickedIds=[99];
+  await assert.rejects(lookup('bad id',{thread,channel}),/Invalid source IDs/);
+
+  const [mainReq, gate1, sel1, kbAnsReq, gate2, gatedAnsReq]=captured;
+  const basePrompt=readFileSync(new URL('./factbot.txt',import.meta.url),'utf8');
+  assert.equal(mainReq.messages[0].content,basePrompt);
+  assert.equal(kbAnsReq.messages[0].content,basePrompt);
+  assert.equal(gatedAnsReq.messages[0].content,basePrompt);
+  assert.deepEqual(gatedAnsReq,mainReq);
+
+  assert.deepEqual(JSON.parse(gate1.messages[1].content),{background:{channel,thread},question:'question'});
+  assert.deepEqual(JSON.parse(sel1.messages[1].content),{
+    catalog:docs.map(({url,title,catalog,excerpt},i)=>({id:i+1,url,title,catalog,excerpt}))
+  });
+  assert.deepEqual(JSON.parse(sel1.messages[2].content),{background:{channel,thread},question:'question'});
+
+  assert.deepEqual(JSON.parse(kbAnsReq.messages[1].content),{
+    ...JSON.parse(mainReq.messages[1].content),
+    sources:[
+      {url:docs[1].url,title:docs[1].title,body:docs[1].body},
+      {url:docs[0].url,title:docs[0].title,body:docs[0].body},
+    ],
+  });
+  assert.deepEqual(kbAnsReq.plugins,[{id:'context-compression',enabled:false}]);
+  assert.equal(gatedAnsReq.plugins,undefined);
+  assert.deepEqual(kbAnsReq.tools,mainReq.tools);
+  assert.equal(kbAnsReq.max_tool_calls,6);
+  assert.equal(gate2.response_format.json_schema.name,'kb_relevance');
+
+  assert.deepEqual(usage.map(({kind,ok})=>[kind,ok]),[
+    ['answer',true],['kb-gate',true],['source-selection',true],['answer',true],
+    ['kb-gate',true],['answer',true],['kb-gate',true],['source-selection',false],
   ]);
 });
 
-test('private top-level messages stay fresh and verified replies use only their own thread', async t=>{
-  const id=letter=>letter.repeat(26);
+test('DM keeps channel and thread context like a channel, never crosses most recent reset, and recovers reset state across restarts', async t=>{
+  const id=ch=>ch.repeat(26);
   const bot=id('z'), user=id('a'), room=id('d'), web=id('w'), general=id('g');
-  const rootA=id('r'), rootB=id('s'), badRoot=id('t');
-  const threadReads=[], calls=[], lookups=[], sent=[];
-  const selected=[{title:'fixture',url:'https://osaidefense.org/',excerpt:'public only'}];
-  const respond=privateResponder(async (...args)=>{ calls.push(args); return 'response'; },
-    async q=>{ lookups.push(q); return selected; });
-  const site=factbot('fixture',bot,web,general,{userId:user,respond});
-  const post=(id,message,user_id,create_at,root_id='',extra={})=>({
-    id,message,user_id,create_at,root_id,channel_id:room,...extra
-  });
-  const rowsA=[
-    post(id('n'),'bot answer',bot,40,rootA),
-    post(rootA,'first thread root',bot,10),
-    post(id('k'),'earlier user reply',user,25,rootA),
-    post(id('l'),'next bot answer',bot,55,rootA),
-    post(id('e'),'outside participant',id('x'),30,rootA),
-    post(id('f'),'wrong room',user,30,rootA,{channel_id:web}),
-    post(id('h'),'other thread',user,31,rootB),
-    post(id('i'),'deleted',user,32,rootA,{delete_at:33}),
-    post(id('j'),'system',user,33,rootA,{type:'system_join_channel'}),
-    post(id('o'),'webhook',user,34,rootA,{props:{from_webhook:true}}),
-    post(id('p'),'simultaneous',user,60,rootA),
-    post(id('q'),'future',user,96,rootA),
-    post(id('u'),'future edit',user,25,rootA,{edit_at:96}),
-    post(id('v'),'current returned by API',user,58,rootA)
-  ];
-  const rowsB=[post(rootB,'second thread root',user,15),post(id('c'),'second thread bot',bot,26,rootB)];
+  const rootOld=id('r'), rootNew=id('s'), badRoot=id('t');
+  const roomHistory=[];
+  const threadMap=new Map([
+    [badRoot,[{id:badRoot,message:'not a root',user_id:user,create_at:5,root_id:rootOld,channel_id:room}]],
+  ]);
+  const calls=[], lookups=[], sent=[];
+  const selected=[{url:'https://osaidefense.org/',title:'Home',body:'Home body'}];
+
+  const makeSite=(floor=10)=>{
+    const respond=privateResponder(
+      async (...args)=>{ calls.push(args); return 'reply-'+calls.length; },
+      async (q, ctx)=>{ lookups.push([q, ctx.channel.map(p=>p.text), ctx.thread.map(p=>p.text)]); return selected; },
+      {resetFloor:floor}
+    );
+    return factbot('fixture',bot,web,general,{userId:user,respond});
+  };
+
+  let postSeq=1;
+  const recordPost=(p)=>{
+    roomHistory.push(p);
+    if (p.root_id) {
+      const list=threadMap.get(p.root_id)??[];
+      list.push(p);
+      threadMap.set(p.root_id,list);
+    } else {
+      threadMap.set(p.id,[p]);
+    }
+  };
+
+  // Pre-floor stale post (time=5 < resetFloor=10): must never appear!
+  recordPost({id:id('0'),message:'stale pre-deploy message',user_id:user,create_at:5,root_id:'',channel_id:room});
+  recordPost({id:rootOld,message:'pre-reset thread root',user_id:user,create_at:20,root_id:'',channel_id:room});
+  recordPost({id:id('1'),message:'pre-reset thread bot reply',user_id:bot,create_at:25,root_id:rootOld,channel_id:room});
+
+  let nowTime=30;
   t.mock.method(globalThis,'fetch',async (url,{body})=>{
-    const path=new URL(url).pathname.replace('/api/v4/','');
+    const parsed=new URL(url);
+    const path=parsed.pathname.replace('/api/v4/','');
     if (path==='users/login') return Response.json({id:bot},{headers:{Token:'session'}});
     if (path==='users/me') return Response.json({id:bot,username:'factbot',roles:'system_user'});
     if (path==='teams/name/osai') return Response.json({id:'team'});
@@ -230,47 +281,176 @@ test('private top-level messages stay fresh and verified replies use only their 
       return Response.json({id:room,type:'D',name:[user,bot].join('__'),team_id:'',delete_at:0});
     if (path===`channels/${room}/members`)
       return Response.json([user,bot].map(user_id=>({channel_id:room,user_id})));
-    const thread=path.match(/^posts\/([a-z0-9]{26})\/thread$/);
-    if (thread) {
-      threadReads.push(thread[1]);
-      const rows=thread[1]===rootA ? rowsA : thread[1]===rootB ? rowsB :
-        [post(badRoot,'root with a parent',user,5,rootA)];
-      return Response.json({posts:Object.fromEntries(rows.map(row=>[row.id,row]))});
+    if (path===`channels/${room}/posts`) {
+      const before=parsed.searchParams.get('before');
+      const target=roomHistory.find(p=>p.id===before);
+      const cutoff=target ? target.create_at : Infinity;
+      const subset=roomHistory.filter(p=>p.id!==before && p.create_at<=cutoff);
+      return Response.json({posts:Object.fromEntries(subset.map(p=>[p.id,p]))});
     }
-    assert.equal(path,'posts','No channel history or unrelated reads');
-    sent.push(JSON.parse(body));
+    const th=path.match(/^posts\/([a-z0-9]{26})\/thread$/);
+    if (th) {
+      const rows=threadMap.get(th[1])??[];
+      return Response.json({posts:Object.fromEntries(rows.map(r=>[r.id,r]))});
+    }
+    assert.equal(path,'posts');
+    const out=JSON.parse(body);
+    sent.push(out);
+    recordPost({
+      id:(900+(postSeq++)).toString().padStart(26,'0'),
+      message:out.message,
+      user_id:bot,
+      create_at:nowTime+1,
+      root_id:out.root_id??'',
+      channel_id:room,
+    });
     return Response.json({});
   });
+
+  let site=makeSite(10);
   await site.login();
   await site.event({seq_reply:1,status:'OK'},()=>{},()=>{},()=>{});
-  const send=(letter,text,time,root)=>site.event({event:'posted',data:{channel_type:'D',
-    post:JSON.stringify(post(id(letter),text,user,time,root))}},()=>{},()=>assert.fail('Public responder called'),()=>{});
-  await send('1','main fresh one',40);
-  await send('2','fresh two',50);
-  assert.deepEqual(threadReads,[]);
-  await Promise.all([
-    send('v','osaid thread one',60,rootA),
-    send('4','thread two',60,rootB)
+
+  const send=async (text, time, root_id='')=>{
+    nowTime=time;
+    const p={
+      id:(500+(postSeq++)).toString().padStart(26,'0'),
+      message:text,user_id:user,create_at:time,root_id,channel_id:room,
+    };
+    recordPost(p);
+    await site.event({event:'posted',data:{channel_type:'D',post:JSON.stringify(p)}},()=>{},
+      ()=>assert.fail('public responder called'),()=>{});
+    return p.id;
+  };
+
+  // 1. Default kb branch sees post-floor top-level history (rootOld at t=20), NOT stale t=5
+  await send('first kb question', 30);
+  await send('follow up in channel', 40);
+  assert.deepEqual(lookups,[
+    ['first kb question',['pre-reset thread root'],[]],
+    ['follow up in channel',['pre-reset thread root','first kb question','reply-1'],[]],
   ]);
-  // Change the current post into a valid earlier message for the continuation.
-  rowsA.at(-1).message='osaid thread one';
-  rowsA.at(-1).create_at=60;
-  rowsA.push(post(id('5'),'previous generated reply',bot,70,rootA));
-  await send('6','main continue first',95,rootA);
-  await send('7','osaid invalid root',95,badRoot);
-  assert.deepEqual(threadReads,[rootA,rootB,rootA,badRoot]);
-  assert.deepEqual(lookups,['fresh two','thread one','thread two']);
-  const expected=[
-    ['fresh one',[],[],'factbot'],['fresh two',[],[],'factbot',selected],
-    ['thread one',[
-      ['bot','first thread root'],['asker','earlier user reply'],['bot','bot answer'],['bot','next bot answer']
-    ],[],'factbot',selected],
-    ['thread two',[['asker','second thread root'],['bot','second thread bot']],[],'factbot',selected],
-    ['continue first',[
-      ['bot','first thread root'],['asker','earlier user reply'],['bot','bot answer'],['bot','next bot answer'],
-      ['asker','simultaneous'],['asker','osaid thread one'],['bot','previous generated reply']
-    ],[],'factbot']
+
+  // 2. reset main wipes all earlier channel AND thread context
+  await send('reset main', 50);
+  assert.equal(sent.at(-1).message,'Reset to main.');
+
+  await send('main turn 1', 60);
+  await send('main turn 2', 70);
+  // Replying inside pre-reset thread rootOld after reset main drops pre-reset root & replies!
+  await send('reply in old thread after reset', 80, rootOld);
+  // New thread after reset keeps its own root & replies + channel history
+  recordPost({id:rootNew,message:'new thread root',user_id:user,create_at:85,root_id:'',channel_id:room});
+  await send('reply in new thread', 90, rootNew);
+  // Invalid root is ignored cleanly
+  await send('bad root reply', 95, badRoot);
+
+  // 3. Simulate service restart: brand-new site/responder recovers 'main' mode & t=50 reset boundary from history!
+  site=makeSite(10);
+  await site.login();
+  await site.event({seq_reply:1,status:'OK'},()=>{},()=>{},()=>{});
+  await send('after restart still on main', 100);
+
+  // 4. reset kb switches back to kb and hides all main turns!
+  await send('reset kb', 110);
+  assert.equal(sent.at(-1).message,'Reset to kb.');
+  await send('fresh kb after reset', 120);
+
+  // Verify lookups only ran on kb turns, and post-reset kb had completely clean context
+  assert.equal(lookups.length,3);
+  assert.deepEqual(lookups[2],['fresh kb after reset',[],[]]);
+
+  // Verify main turns saw only post-reset (t > 50) context and zero control messages
+  const simplified=calls.map(([q,th,ch,_h,srcs])=>({
+    q,
+    th:th.map(p=>[p.speaker,p.text]),
+    ch:ch.map(p=>[p.speaker,p.text]),
+    kb:srcs!==undefined,
+  }));
+  assert.deepEqual(simplified,[
+    {q:'first kb question',th:[],ch:[['asker','pre-reset thread root']],kb:true},
+    {q:'follow up in channel',th:[],ch:[['asker','pre-reset thread root'],['asker','first kb question'],['bot','reply-1']],kb:true},
+    {q:'main turn 1',th:[],ch:[],kb:false},
+    {q:'main turn 2',th:[],ch:[['asker','main turn 1'],['bot','reply-3']],kb:false},
+    {q:'reply in old thread after reset',th:[],ch:[['asker','main turn 1'],['bot','reply-3'],['asker','main turn 2'],['bot','reply-4']],kb:false},
+    {q:'reply in new thread',th:[['asker','new thread root']],ch:[['asker','main turn 1'],['bot','reply-3'],['asker','main turn 2'],['bot','reply-4']],kb:false},
+    {q:'after restart still on main',th:[],ch:[
+      ['asker','main turn 1'],['bot','reply-3'],['asker','main turn 2'],['bot','reply-4'],
+      ['asker','new thread root'],['asker','after restart still on main'].slice(0,0),
+    ].filter(x=>x.length),kb:false},
+    {q:'fresh kb after reset',th:[],ch:[],kb:true},
+  ]);
+});
+
+test('private DM logs gate, picks, submitted sha256, and context budget without DM text or secrets', async t=>{
+  const dir=mkdtempSync(tmpdir()+'/factbot-privlog-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  writeFileSync(dir+'/openrouter','secret-openrouter-key');
+  t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir,
+    AGENT_ROUTER_HOME:'https://usage.invalid',AGENT_ROUTER_HOME_KEY:'secret-router-key'});
+  const logs=[], allLogs=[];
+  for (const level of ['log','warn']) t.mock.method(console,level,(label,row)=>{
+    if (typeof label==='string' && label.startsWith('factbot private ')) {
+      logs.push({level,label,row});
+      allLogs.push({level,label,row});
+    }
+  });
+  const corpus=[
+    {url:'https://osaidefense.org/',title:'Homepage',catalog:'Home',excerpt:'Home excerpt',body:'Full homepage body text.'},
+    {url:'https://osaidefense.org/principles/',title:'Principles',catalog:'Principles',excerpt:'Principles excerpt',body:'Full principles body text.'},
   ];
-  assert.deepEqual(calls.map(([q,thread,...args])=>[q,thread.map(({speaker,text})=>[speaker,text]),...args]),expected);
-  assert.deepEqual(sent.map(p=>p.root_id),[undefined,undefined,rootA,rootB,rootA]);
+  let gateRelevant=true;
+  let pickIds=[2,1];
+  t.mock.method(globalThis,'fetch',async (url, opts)=>{
+    const body=JSON.parse(opts.body);
+    if (url==='https://usage.invalid/used') return Response.json({});
+    assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
+    if (body.response_format) {
+      const name=body.response_format.json_schema.name;
+      const content=name==='kb_relevance' ? JSON.stringify({relevant:gateRelevant}) : JSON.stringify({ids:pickIds});
+      return Response.json({choices:[{finish_reason:'stop',message:{content}}],
+        usage:{prompt_tokens:50,completion_tokens:5,cost:0.001}});
+    }
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'SECRET-BOT-REPLY-TEXT'}}],
+      usage:{prompt_tokens:200,completion_tokens:10,cost:0.002}});
+  });
+  const site={me:'z'.repeat(26),isTrialDM:async()=>true,post:async()=>{}};
+  const respond=privateResponder(answer,createKbLookup(corpus,factbotComplete,()=>privateTurn.getStore()));
+  const send=(id,text,time)=>respond(site,{id,user:'a'.repeat(26),room:'d'.repeat(26),text,time});
+
+  await send('m'.repeat(26),'SECRET-USER-QUESTION-1',100);
+  assert.equal(logs.length,2);
+  const [kb1, ctx1]=logs.map(({level,label,row})=>({level,label,...JSON.parse(row)}));
+  assert.equal(kb1.label,'factbot private kb');
+  assert.equal(ctx1.label,'factbot private context');
+  assert.equal(kb1.turnId,ctx1.turnId);
+  assert.equal(kb1.gateRelevant,true);
+  assert.deepEqual(kb1.selectedIds,[2,1]);
+  assert.equal(kb1.selected[0].bodySha256,createHash('sha256').update(corpus[1].body).digest('hex'));
+  assert.equal(ctx1.sourceCount,2);
+  assert.equal(ctx1.budgetExceeded,false);
+
+  logs.length=0;
+  gateRelevant=false;
+  await send('n'.repeat(26),'SECRET-USER-QUESTION-2',200);
+  const [kb2, ctx2]=logs.map(({level,label,row})=>({level,label,...JSON.parse(row)}));
+  assert.equal(kb2.gateRelevant,false);
+  assert.equal(kb2.selectionOutcome,'gated_out');
+  assert.equal(ctx2.sourceCount,0);
+
+  logs.length=0;
+  await send('p'.repeat(26),'reset main',300);
+  await send('q'.repeat(26),'SECRET-USER-QUESTION-3',400);
+  assert.equal(logs[0].label,'factbot private reset');
+  assert.equal(logs[1].label,'factbot private turn');
+  assert.equal(JSON.parse(logs[1].row).mode,'main');
+
+  logs.length=0;
+  const huge=[{url:'https://osaidefense.org/huge/',title:'Huge',body:'x'.repeat(900001)}];
+  await assert.rejects(answer('SECRET-USER-QUESTION-4',[],[],'factbot',huge),{name:'SourceReadError'});
+  const [ctxHuge]=logs.map(({level,label,row})=>({level,label,...JSON.parse(row)}));
+  assert.equal(ctxHuge.level,'warn');
+  assert.equal(ctxHuge.budgetExceeded,true);
+
+  assert.doesNotMatch(JSON.stringify(allLogs),/SECRET-|secret-|m{26}|n{26}|p{26}|q{26}|a{26}/);
 });

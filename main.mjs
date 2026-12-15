@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
-import {responder,answer,answerPublic} from './answer.mjs';
-import {loadCorpus, rankSources, relevantSources} from './jev.mjs';
+import {responder,answer,answerPublic,factbotComplete,privateTurn} from './answer.mjs';
+import {createKbLookup,loadCorpus} from './kb.mjs';
 import {privateResponder} from './private-trial.mjs';
 import {mattermost,rocket,factbot} from './chat.mjs';
 const {MM_TOKEN,MM_BOT_ID,MM_ORIGIN,ROCKET_ORIGIN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
@@ -75,14 +75,14 @@ async function watchMentions(site) {
 }
 if (rocky) {
   const password=readFileSync(process.env.CREDENTIALS_DIRECTORY+'/password','utf8');
-  const {FACTBOT_TRIAL_USER_ID, FACTBOT_TRIAL_CORPUS, CREDENTIALS_DIRECTORY}=process.env;
+  const {FACTBOT_TRIAL_USER_ID, FACTBOT_TRIAL_CORPUS, FACTBOT_TRIAL_RESET_FLOOR}=process.env;
   let trial;
   if (FACTBOT_TRIAL_USER_ID!==undefined) {
     const sources=loadCorpus(FACTBOT_TRIAL_CORPUS);
-    const key=readFileSync(CREDENTIALS_DIRECTORY+'/jev','utf8').trim();
-    if (!key) throw new Error('Empty Jev credential');
-    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer, async (question, signal) =>
-      relevantSources(await rankSources(question,sources,key,undefined,signal)))};
+    const resetFloor=FACTBOT_TRIAL_RESET_FLOOR!==undefined ? Number(FACTBOT_TRIAL_RESET_FLOOR) : 0;
+    if (!Number.isSafeInteger(resetFloor) || resetFloor<0) throw new Error('Invalid trial reset floor');
+    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer,
+      createKbLookup(sources,factbotComplete,()=>privateTurn.getStore()),{resetFloor})};
   }
   connect(factbot(password,process.env.MM_USER_ID,process.env.MM_CHANNEL_ID,process.env.MM_GENERAL_CHANNEL_ID,trial));
 } else {

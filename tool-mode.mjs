@@ -8,6 +8,23 @@ const OUTPUT_LIMIT = 8_192;
 const RUNS = 6;
 const SOCKET = '/run/factbot-python.sock';
 
+function capLogText(value, limit = SOURCE_LIMIT) {
+  if (typeof value !== 'string') return {text: null, truncated: false};
+  if (value.length <= limit) return {text: value, truncated: false};
+  return {text: value.slice(0, limit), truncated: true};
+}
+
+function summarizeHttpTarget(raw) {
+  try {
+    const u = new URL(String(raw));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return {url: null};
+    const queryKeys = [...new Set(u.searchParams.keys())].slice(0, 16);
+    return {url: u.origin + u.pathname, ...(queryKeys.length ? {queryKeys} : {})};
+  } catch {
+    return {url: null};
+  }
+}
+
 export function toolInstruction() {
   const network = blockedSandboxIPs()
     ? 'Use http_get(url) or http_post(url, data, content_type="application/json"). Pass a string or bytes ' +
@@ -38,19 +55,29 @@ export function turnBudget(ms = RUN_LIMIT) {
   };
 }
 
-export function progressReaction(site, msg, delay = 5000) {
+export function progressReaction(site, msg, delay = 5000, meta) {
+  const state = {added: false};
   let addition;
   let closed = false;
+  const elapsed = () => meta?.startedAt != null ? Math.round(performance.now() - meta.startedAt) : null;
   const timer = setTimeout(() => {
     addition = (async () => {
       if (await site.isTrialDM(msg) && !closed) {
-        try { await site.trialEyes(msg, true); }
-        catch (err) { console.error(site.name, 'eyes add failed', err.name); }
+        try {
+          await site.trialEyes(msg, true);
+          state.added = true;
+          if (meta?.turnId)
+            console.log('factbot tool eyes', JSON.stringify({turnId: meta.turnId, action: 'added', elapsedMs: elapsed()}));
+        } catch (err) {
+          if (meta?.turnId)
+            console.warn('factbot tool eyes', JSON.stringify({turnId: meta.turnId, action: 'add_failed', error: err.name, elapsedMs: elapsed()}));
+          else console.error(site.name, 'eyes add failed', err.name);
+        }
         return true;
       }
     })().catch(err => console.error(site.name, 'eyes verification failed', err.name));
   }, Math.max(0, delay));
-  return async () => {
+  const cleanup = async () => {
     closed = true;
     clearTimeout(timer);
     if (await addition) {
@@ -61,9 +88,17 @@ export function progressReaction(site, msg, delay = 5000) {
           await sleep(250);
           await site.trialEyes(msg, false);
         }
-      } catch (err) { console.error(site.name, 'eyes removal failed', err.name); }
+        if (meta?.turnId && state.added)
+          console.log('factbot tool eyes', JSON.stringify({turnId: meta.turnId, action: 'removed', elapsedMs: elapsed()}));
+      } catch (err) {
+        if (meta?.turnId)
+          console.warn('factbot tool eyes', JSON.stringify({turnId: meta.turnId, action: 'remove_failed', error: err.name, elapsedMs: elapsed()}));
+        else console.error(site.name, 'eyes removal failed', err.name);
+      }
     }
   };
+  cleanup.state = state;
+  return cleanup;
 }
 
 const python = {type:'function', function:{
@@ -71,7 +106,7 @@ const python = {type:'function', function:{
   parameters:{type:'object', properties:{code:{type:'string'}}, required:['code'], additionalProperties:false}
 }};
 
-export function runPython(code, budget, path = SOCKET) {
+export function runPython(code, budget, path = SOCKET, meta) {
   budget.check();
   const blocked = blockedSandboxIPs();
   return new Promise((resolve, reject) => {
@@ -89,6 +124,9 @@ export function runPython(code, budget, path = SOCKET) {
       socket.write(JSON.stringify({deadline:budget.end.toString(), code, network:blocked ? 1 : 0})+'\n');
     });
     async function respond(message) {
+      const httpStart = performance.now();
+      const requestBytes = typeof message?.body === 'string' ? Buffer.byteLength(message.body, 'base64') : 0;
+      if (meta) meta.httpCalls = (meta.httpCalls ?? 0) + 1;
       let result;
       try {
         budget.check();
@@ -96,6 +134,24 @@ export function runPython(code, budget, path = SOCKET) {
         result = await sandboxHttp(message,signal,blocked);
       } catch (error) {
         result = {error:error instanceof SandboxHttpError ? error.message : 'HTTP request failed or timed out'};
+      }
+      if (meta?.turnId) {
+        const elapsedMs = Math.round(performance.now() - httpStart);
+        const log = result.error ? console.warn : console.log;
+        log('factbot tool http', JSON.stringify({
+          turnId: meta.turnId,
+          round: meta.round ?? null,
+          run: meta.run ?? null,
+          method: typeof message?.method === 'string' ? message.method : null,
+          ...summarizeHttpTarget(message?.url),
+          requestBytes,
+          outcome: result.error ? 'error' : 'ok',
+          status: result.status ?? null,
+          contentType: result.contentType ?? null,
+          responseBytes: typeof result.body === 'string' ? Buffer.byteLength(result.body, 'base64') : 0,
+          elapsedMs,
+          ...(result.error ? {error: result.error} : {}),
+        }));
       }
       if (!signal.aborted) {
         busy = false;
@@ -132,7 +188,8 @@ export function runPython(code, budget, path = SOCKET) {
   });
 }
 
-export async function toolReply({request, messages, wrapMessages, web, budget, execute = runPython}) {
+export async function toolReply({request, messages, wrapMessages, web, budget, execute = runPython, turnId = null, stats}) {
+  const summary = stats ?? {rounds: 0, pythonRuns: 0, httpCalls: 0, serverToolCalls: 0, timedOut: false};
   const evidence = [];
   let runs = 0;
   let webLeft = web.max_tool_calls;
@@ -142,8 +199,10 @@ export async function toolReply({request, messages, wrapMessages, web, budget, e
       const tools = webLeft > 0 ? [...web.tools] : [];
       if (runs < RUNS && round < RUNS) tools.push(python);
       const options = {...(tools.length ? {tools} : {}), ...(webLeft > 0 ? {max_tool_calls:webLeft} : {})};
-      const choice = await request(messages, options, budget.signal);
+      const choice = await request(messages, options, budget.signal, {phase: 'tool', round});
+      summary.rounds++;
       const used = choice?.serverToolCalls ?? 0;
+      if (Number.isSafeInteger(used) && used > 0) summary.serverToolCalls += used;
       webLeft = Number.isSafeInteger(used) && used >= 0 ? Math.max(0, webLeft-used) : 0;
       budget.check();
       if (choice?.finish_reason === 'stop' && choice.message?.content?.trim()) return choice.message.content;
@@ -153,16 +212,63 @@ export async function toolReply({request, messages, wrapMessages, web, budget, e
       messages.push({role:'assistant', content:choice.message.content ?? null, tool_calls:calls});
       for (const call of calls) {
         budget.check();
-        let code;
-        try { ({code} = JSON.parse(call.function.arguments)); } catch {}
+        let code, parseOk = false;
+        try { ({code} = JSON.parse(call.function.arguments)); parseOk = true; } catch {}
         let result = {status:'failed', output:'Invalid or unavailable Python call.'};
         if (call.function?.name === 'run_python' && runs < RUNS &&
             typeof code === 'string' && Buffer.byteLength(code) <= SOURCE_LIMIT) {
-          runs++;
-          try { result = await execute(code, budget); }
-          catch { budget.check(); result = {status:'failed', output:'Python sandbox unavailable.'}; }
+          const run = ++runs;
+          summary.pythonRuns = runs;
+          const runMeta = {turnId, round, run, httpCalls: 0};
+          const pyStart = performance.now();
+          try {
+            result = await execute(code, budget, undefined, runMeta);
+            const elapsedMs = Math.round(performance.now() - pyStart);
+            summary.httpCalls += runMeta.httpCalls;
+            if (turnId) {
+              const log = result.status === 'ok' ? console.log : console.warn;
+              log('factbot tool python', JSON.stringify({
+                turnId, round, run, callId: call.id ?? null, toolName: 'run_python',
+                status: result.status, elapsedMs, httpCalls: runMeta.httpCalls,
+                codeBytes: Buffer.byteLength(code), outputBytes: Buffer.byteLength(result.output),
+                code, output: result.output,
+              }));
+            }
+          } catch (err) {
+            const elapsedMs = Math.round(performance.now() - pyStart);
+            summary.httpCalls += runMeta.httpCalls;
+            try { budget.check(); } catch {}
+            const aborted = budget.signal.aborted;
+            if (turnId) {
+              console.warn('factbot tool python', JSON.stringify({
+                turnId, round, run, callId: call.id ?? null, toolName: 'run_python',
+                status: aborted ? 'aborted' : 'unavailable',
+                error: aborted ? 'Tool time limit reached' : (err?.name ?? 'Error'),
+                elapsedMs, httpCalls: runMeta.httpCalls,
+                codeBytes: Buffer.byteLength(code),
+                outputBytes: aborted ? 0 : Buffer.byteLength('Python sandbox unavailable.'),
+                code, output: aborted ? '' : 'Python sandbox unavailable.',
+              }));
+            }
+            budget.check();
+            result = {status:'failed', output:'Python sandbox unavailable.'};
+          }
           budget.check();
           evidence.push({code, ...result});
+        } else if (turnId) {
+          const capped = capLogText(code, 4096);
+          const reason = !parseOk ? 'invalid_json'
+            : call.function?.name !== 'run_python' ? 'unknown_tool'
+            : runs >= RUNS ? 'run_limit'
+            : typeof code !== 'string' ? 'missing_code' : 'source_limit';
+          console.warn('factbot tool python', JSON.stringify({
+            turnId, round, run: null, callId: call.id ?? null, toolName: call.function?.name ?? null,
+            status: 'rejected', reason, elapsedMs: 0, httpCalls: 0,
+            codeBytes: typeof code === 'string' ? Buffer.byteLength(code) : null,
+            outputBytes: Buffer.byteLength(result.output),
+            code: capped.text, ...(capped.truncated ? {codeTruncated: true} : {}),
+            output: result.output,
+          }));
         }
         messages.push({role:'tool', tool_call_id:call.id, content:JSON.stringify(result)});
       }
@@ -174,14 +280,12 @@ export async function toolReply({request, messages, wrapMessages, web, budget, e
     if (!budget.signal.aborted) throw err;
   }
 
+  summary.timedOut = true;
   return wrapReply(request, wrapMessages, evidence);
 }
 
-export async function wrapReply(request, messages, evidence = []) {
-  const choice = await request([
-    ...messages,
-    {role:'user', content:JSON.stringify({completedPythonRuns:evidence})}
-  ], {}, AbortSignal.timeout(10_000));
+export async function wrapReply(request, wrapMessages, evidence = []) {
+  const choice = await request(wrapMessages(evidence), {}, AbortSignal.timeout(10_000), {phase: 'wrap', round: 'wrap'});
   if (choice?.finish_reason !== 'stop' || !choice.message?.content?.trim())
     throw new Error('Incomplete timeout answer');
   return choice.message.content;

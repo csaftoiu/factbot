@@ -3,6 +3,7 @@ import {tmpdir} from 'node:os';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {answer,answerPublic,responder} from './answer.mjs';
+import {privateResponder} from './private-trial.mjs';
 import {mattermost,rocket,factbot} from './chat.mjs';
 
 test('respond once, only to a full mention in a public channel, with same-thread context',async()=>{
@@ -69,20 +70,34 @@ test('Flash 1214 uses one prompt, web tools and neutralizes pings',async t=>{
     assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
     assert.equal(data.model,'deepseek/deepseek-v4.1-flash-1214');
     const prompt=data.messages[0].content;
-    const handle=JSON.parse(data.messages[1].content).question==='current news'?'factbot':'osaidbot';
+    const handle=data.messages.at(-1).content==='current news'?'factbot':'osaidbot';
     if(opts.headers.Authorization==='Bearer exhausted') return new Response(null,{status:402});
     assert.equal(opts.headers.Authorization,handle==='factbot'?'Bearer dedicated':'Bearer fixture');
-    const template=readFileSync(new URL('./factbot.txt',import.meta.url),'utf8');
+    const template=readFileSync(new URL(handle==='factbot'?'./factbot.txt':'./osaidbot-legacy.txt',import.meta.url),'utf8');
     assert.equal(prompt,template.replace('@factbot','@'+handle));
-    assert.ok(prompt.startsWith('You are @'+handle+', a DeepSeek Flash assistant'));
+    const fact=handle==='factbot';
+    assert.deepEqual(data.reasoning,fact ? {enabled:true,exclude:true} : {enabled:false});
+    assert.equal(data.max_tokens,fact ? 8192 : 512);
+    const {date}=JSON.parse(data.messages[1].content);
+    assert.equal(date.length,fact ? 24 : 10);
     assert.doesNotMatch(prompt,/grok|xai|X tools|deployment overrides/i);
     assert.deepEqual(data.tools.map(t=>t.type),['openrouter:web_search','openrouter:web_fetch']);
     assert.equal(data.max_tool_calls,6);
-    return Response.json({choices:[{finish_reason:'stop',message:{content:'@all @channel'}}]});
+    return Response.json({choices:[{finish_reason:'stop',message:{content:fact
+      ? 'Try spacexsi.com, or <https://x.ai>. See [Guide](https://example.com/@guide/Topic_(A)?q=1&n=2) and ' +
+        '[EXAMPLE.ORG](https://example.org/help). (https://docs.example.com/Topic_(A)?ids[]=1). ' +
+        'Source:https://example.org/a. `https://example.com`, `x.ai`. ' +
+        '@all, mail person@example.net, and see `fetch(https://x.ai)`, `answer.mjs` and notes.md.'
+      : '@all @channel'}}]});
   });
   await assert.rejects(answer('current news',[],[],'factbot'),{code:'ENOENT'});
   writeFileSync(dir+'/openrouter','dedicated\n');
-  assert.doesNotMatch(await answer('current news',[],[],'factbot'),/@\w/);
+  assert.equal(await answer('current news',[],[],'factbot'),
+    'Try [spacexsi](https://spacexsi.com), or [x](https://x.ai). ' +
+    'See [Guide](https://example.com/@guide/Topic_(A)?q=1&n=2) and [example](https://example.org/help). ' +
+    '([docs example](https://docs.example.com/Topic_(A)?ids[]=1)). ' +
+    'Source:[example](https://example.org/a). [example](https://example.com), [x](https://x.ai). ' +
+    '@\u200ball, mail person@\u200bexample.net, and see `fetch(https://x.ai)`, `answer.mjs` and notes.md.');
   writeFileSync(dir+'/openrouter','exhausted');
   await assert.rejects(answer('current news',[],[],'factbot'),/HTTP 402/);
   assert.equal(picks,0);
@@ -242,6 +257,7 @@ test('factbot uses only explicit public Web and General mentions with separate h
 });
 
 test('public Factbot recovers once, bills each attempt and posts only the complete answer',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,15,12,30,45)});
   const dir=mkdtempSync(tmpdir()+'/factbot-');
   t.after(()=>rmSync(dir,{recursive:true}));
   writeFileSync(dir+'/openrouter','private-credential-fixture');
@@ -278,11 +294,11 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
   const declined=choice('stop',null,{refusal:'private-refusal-fixture'});
   const providerError={...choice('stop',null),error:{code:403,message:'private-error-fixture'}};
   const cases=[
-    [[partial,complete],['length','success'],1024],
-    [[choice('tool_calls',null,{tool_calls:[{id:'tool-fixture'}]}),complete],['pending_tools','success'],512],
-    [[choice('stop','  '),complete],['blank','success'],512],
-    [[choice('stop','private-partial-fixture',{tool_calls:[{id:'tool-fixture'}]}),complete],['pending_tools','success'],512],
-    [[partial,partial],['length','length'],1024],
+    [[partial,complete],['length','success'],16384],
+    [[choice('tool_calls',null,{tool_calls:[{id:'tool-fixture'}]}),complete],['pending_tools','success'],8192],
+    [[choice('stop','  '),complete],['blank','success'],8192],
+    [[choice('stop','private-partial-fixture',{tool_calls:[{id:'tool-fixture'}]}),complete],['pending_tools','success'],8192],
+    [[partial,partial],['length','length'],16384],
     [[declined],['refusal']],
     [[choice('content_filter','private-filtered-fixture')],['filter']],
     [[providerError],['provider_error']],
@@ -292,6 +308,7 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
     [[choice('stop',[])],['malformed']],
   ];
   const turns=new Set();
+  let publicRequests;
   for (const [index,[responses,outcomes,recoveryTokens]] of cases.entries()) {
     requests.length=usage.length=posts.length=diagnostics.length=0;
     replies=[...responses];
@@ -300,7 +317,7 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
     await Promise.all([onPost(site,msg),onPost(site,msg)]);
     assert.equal(replies.length,0);
     assert.equal(requests.length,responses.length);
-    assert.equal(requests[0].max_tokens,512);
+    assert.equal(requests[0].max_tokens,8192);
     const [system,background,current]=requests[0].messages;
     assert.deepEqual(requests[0].messages.map(message=>message.role),['system','user','user']);
     assert.match(system.content,/only thanks.*social remark/);
@@ -313,6 +330,7 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
     });
     assert.equal(current.content,latest);
     if (recoveryTokens) assert.deepEqual(requests[1],{...requests[0],max_tokens:recoveryTokens});
+    if (index===0) publicRequests=[...requests];
     assert.deepEqual(usage.map(report=>[report.account_id,report.ok,report.output_tokens]),
       responses.map((response,i)=>['openrouter:factbot',outcomes[i]==='success',response instanceof Response ? undefined : 105]));
     assert.doesNotMatch(diagnostics.join('\n'),/private-|Complete|Bearer|tool-fixture/);
@@ -332,14 +350,17 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
     const succeeds=outcomes.includes('success');
     assert.deepEqual(posts,[succeeds ? 'Complete @\u200beveryone' : 'I couldn’t get a complete answer from DeepSeek. Please try again.']);
   }
-  requests.length=usage.length=diagnostics.length=0;
-  replies=[partial];
-  await assert.rejects(answer('private-question-fixture',[],[],'factbot'),/incomplete answer/);
-  assert.equal(requests.length,1);
-  assert.deepEqual(usage.map(report=>report.ok),[false]);
-  assert.equal(requests[0].messages.length,2);
-  assert.equal(JSON.parse(requests[0].messages[1].content).question,'private-question-fixture');
-  assert.match(requests[0].messages[0].content,/Answer the question field/);
+  requests.length=usage.length=diagnostics.length=posts.length=0;
+  replies=[partial,complete];
+  const dm=privateResponder(answer,()=>assert.fail('main unexpectedly looked up OSAID sources'));
+  const dmSite={me:'me',isTrialDM:async()=>true,trialThread:async()=>({root,replies:[prior]}),post:site.post};
+  await dm(dmSite,{id:'private-post-id-reset',user:'user0',text:'reset main',time:0});
+  assert.deepEqual(posts,['Reset to main.']);
+  posts.length=0;
+  await dm(dmSite,{id:'private-post-id-main',user:'user0',root:'root',text:'Ty',time:4});
+  assert.deepEqual(requests,publicRequests);
+  assert.deepEqual(usage.map(report=>report.ok),[false,true]);
+  assert.deepEqual(posts,['Complete @\u200beveryone']);
   assert.deepEqual(diagnostics,[]);
   const msg={id:'private-post-id-credentials',user:'credentials',room:'web',text:'@factbot private-question-fixture',time:4};
   rmSync(dir+'/openrouter');
@@ -348,4 +369,66 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
     {...msg,id:'private-post-id-history',user:'history'});
   assert.deepEqual(diagnostics.map(row=>JSON.parse(row).outcome),['credentials','history']);
   assert.doesNotMatch(diagnostics.join('\n'),/private-/);
+});
+
+// Both replies are historical comparisons, not truth labels. Replay the public
+// questions offline to verify the cutoff, context boundaries and final post.
+test('Grok corpus replays all 100 mentions without leaking future answers',async t=>{
+  const cases=JSON.parse(readFileSync(new URL('./fixtures/grok.json',import.meta.url)));
+  assert.equal(cases.length,100);
+  assert.equal(new Set(cases.map(c=>c.id)).size,100);
+  assert.equal(cases.filter(c=>c.factbotV8===null).length,3); // Original timeouts.
+  const dir=mkdtempSync(tmpdir()+'/factbot-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  writeFileSync(dir+'/openrouter','fixture');
+  t.mock.property(process,'env',{CREDENTIALS_DIRECTORY:dir,AGENT_ROUTER_HOME:'https://router.invalid'});
+  t.mock.timers.enable({apis:['Date']});
+  t.mock.method(console,'log',()=>{});
+  t.mock.method(console,'error',()=>{});
+  t.mock.method(console,'warn',()=>{});
+  let packet,reply;
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    if (url.endsWith('/used')) return Response.json({});
+    packet=JSON.parse(opts.body);
+    if (reply===null) throw new DOMException('Timed out','TimeoutError');
+    return Response.json({choices:[{finish_reason:'stop',message:{content:reply}}]});
+  });
+  const formattedLinks={
+    '001':{'FWD.us':'[fwd](https://FWD.us)'},
+    '022':{'mediaite.com/media/tv/you-dont-go-full-bondi-joe-scarborough-warns-pete-hegseth-how-petulant-hearing-flex-may-backfire/':
+      '[mediaite](https://mediaite.com/media/tv/you-dont-go-full-bondi-joe-scarborough-warns-pete-hegseth-how-petulant-hearing-flex-may-backfire/)'},
+    '025':{'bls.gov/web/empsit/cpssigsuma.pdf':'[bls](https://bls.gov/web/empsit/cpssigsuma.pdf)',
+      'bls.gov/cpi/technical-notes/':'[bls](https://bls.gov/cpi/technical-notes/)'},
+    '034':{'nber.org/papers/w27538':'[nber](https://nber.org/papers/w27538)'},
+    '044':{'X.com':'[x](https://X.com)'},
+    '075':{'bls.gov/news.release/archives/cpi_01152025.htm':'[bls](https://bls.gov/news.release/archives/cpi_01152025.htm)',
+      'bls.gov/news.release/archives/empsit_02072025.htm':'[bls](https://bls.gov/news.release/archives/empsit_02072025.htm)'},
+    '085':{'Dictionary.com':'[dictionary](https://Dictionary.com)'},
+  };
+  for (const c of cases) {
+    const time=Date.parse(c.timestamp);
+    t.mock.timers.setTime(time);
+    const root=c.root===c.id ? null : c.root;
+    const thread=c.thread.map(p=>({room:'x',id:p.id,root:p.id===root?null:root,
+      user:p.author.toLowerCase(),time:Date.parse(p.timestamp),text:p.text}));
+    const question=c.question.replace(/@grok\b/i,'').trim();
+    const posts=[];
+    const site={name:'replay',me:'grok',isPublic:async()=>true,recent:async()=>[],
+      thread:async()=>[...thread,{id:c.grokId,room:'x',root,user:'grok',time:time+1,text:c.grok}],
+      post:async(_,text)=>posts.push(text)};
+    packet=null;
+    reply=c.factbotV8;
+    await responder(answerPublic,'factbot')(site,{
+      room:'x',id:c.id,root,user:c.author.toLowerCase(),time,text:'@factbot '+question
+    });
+    assert.equal(packet?.messages.at(-1).content,question,c.case);
+    const {date,background}=JSON.parse(packet.messages[1].content);
+    assert.equal(date,c.timestamp,c.case);
+    assert.deepEqual(background.thread.map(p=>p.text),thread.map(p=>p.text.slice(0,1200)),c.case);
+    let expected=reply===null ? 'I couldn’t get a complete answer from DeepSeek. Please try again.' :
+      reply.trim().replaceAll('@','@\u200b');
+    for (const [raw,formatted] of Object.entries(formattedLinks[c.case]??{}))
+      expected=expected.replaceAll(raw,formatted);
+    assert.deepEqual(posts,[expected],c.case);
+  }
 });
