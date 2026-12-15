@@ -10,7 +10,7 @@ import {createKbLookup, loadCorpus} from './kb.mjs';
 
 test('only the configured Rocky D pair can reach lookup, reset, or reply', async t=>{
   const bot='z'.repeat(26), user='a'.repeat(26), outsider='b'.repeat(26);
-  const dm='d'.repeat(26), web='w'.repeat(26), general='g'.repeat(26);
+  const dm='d'.repeat(26), web='w'.repeat(26), general='g'.repeat(26), offTopic='o'.repeat(26);
   const pair=[user,bot].join('__');
   let channel, members, reads=0;
   const roomPosts=[], posts=[], lookups=[], payloads=[];
@@ -24,9 +24,9 @@ test('only the configured Rocky D pair can reach lookup, reset, or reply', async
     if (q==='fail') throw new Error('test secret');
     return q==='unrelated' ? [] : selected;
   });
-  assert.throws(()=>factbot('fixture',bot,web,general,{userId:bot,respond}),/configuration/);
-  const rocky=factbot('fixture',bot,web,general,{userId:user,respond});
-  const disabled=factbot('fixture',bot,web,general);
+  assert.throws(()=>factbot('fixture',bot,web,general,offTopic,{userId:bot,respond}),/configuration/);
+  const rocky=factbot('fixture',bot,web,general,offTopic,{userId:user,respond});
+  const disabled=factbot('fixture',bot,web,general,offTopic);
   const another=mattermost('fixture','https://mm.osaid.io');
   t.mock.method(globalThis,'fetch',async (url, opts)=>{
     const parsed=new URL(url);
@@ -36,7 +36,8 @@ test('only the configured Rocky D pair can reach lookup, reset, or reply', async
     if (path==='teams/name/osai') return Response.json({id:'team'});
     if (path==='teams/team/channels/name/web') return Response.json({id:web,team_id:'team',type:'O'});
     if (path==='teams/team/channels/name/town-square') return Response.json({id:general,team_id:'team',type:'O'});
-    if ([web,general].some(id=>path==='channels/'+id+'/members/me')) return Response.json({user_id:bot});
+    if (path==='teams/team/channels/name/off-topic') return Response.json({id:offTopic,team_id:'team',type:'O'});
+    if ([web,general,offTopic].some(id=>path==='channels/'+id+'/members/me')) return Response.json({user_id:bot});
     if (path==='channels/'+dm) { reads++; return Response.json(channel); }
     if (path==='channels/'+dm+'/members') {
       assert.equal(parsed.search,'?page=0&per_page=3');
@@ -234,7 +235,7 @@ test('KB lookup runs relevance gate then prefix-cached Haiku catalog selection, 
 
 test('DM keeps channel and thread context like a channel, never crosses most recent reset, and recovers reset state across restarts', async t=>{
   const id=ch=>ch.repeat(26);
-  const bot=id('z'), user=id('a'), room=id('d'), web=id('w'), general=id('g');
+  const bot=id('z'), user=id('a'), room=id('d'), web=id('w'), general=id('g'), offTopic=id('o');
   const rootOld=id('r'), rootNew=id('s'), badRoot=id('t');
   const roomHistory=[];
   const threadMap=new Map([
@@ -249,7 +250,7 @@ test('DM keeps channel and thread context like a channel, never crosses most rec
       async (q, ctx)=>{ lookups.push([q, ctx.channel.map(p=>p.text), ctx.thread.map(p=>p.text)]); return selected; },
       {resetFloor:floor}
     );
-    return factbot('fixture',bot,web,general,{userId:user,respond});
+    return factbot('fixture',bot,web,general,offTopic,{userId:user,respond});
   };
 
   let postSeq=1;
@@ -278,7 +279,8 @@ test('DM keeps channel and thread context like a channel, never crosses most rec
     if (path==='teams/name/osai') return Response.json({id:'team'});
     if (path==='teams/team/channels/name/web') return Response.json({id:web,team_id:'team',type:'O'});
     if (path==='teams/team/channels/name/town-square') return Response.json({id:general,team_id:'team',type:'O'});
-    if (path===`channels/${web}/members/me` || path===`channels/${general}/members/me`)
+    if (path==='teams/team/channels/name/off-topic') return Response.json({id:offTopic,team_id:'team',type:'O'});
+    if ([web,general,offTopic].some(id=>path===`channels/${id}/members/me`))
       return Response.json({user_id:bot});
     if (path===`channels/${room}`)
       return Response.json({id:room,type:'D',name:[user,bot].join('__'),team_id:'',delete_at:0});

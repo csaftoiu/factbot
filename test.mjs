@@ -186,13 +186,14 @@ test('hosted Rocket binds provider, cookie and token to exact hops and renews on
   assert(site.needsLogin());
 });
 
-test('factbot uses only explicit public Web and General mentions with separate histories',async t=>{
-  const id='u'.repeat(26), room='r'.repeat(26), general='g'.repeat(26), sent=[], questions=[];
+test('factbot uses only explicit public Web, General and Off-Topic mentions with separate histories',async t=>{
+  const id='u'.repeat(26), room='r'.repeat(26), general='g'.repeat(26), offTopic='o'.repeat(26), sent=[], questions=[];
   const base='https://chat.rockylinux.org/api/v4/';
-  const site=factbot('fixture',id,room,general);
+  assert.throws(()=>factbot('fixture',id,room,general,general),/configuration/);
+  const site=factbot('fixture',id,room,general,offTopic);
   assert.equal(site.url,'wss://ws.chat.rockylinux.org/api/v4/websocket');
   const post=(id,message,extra={})=>({id,message,user_id:'visitor',create_at:4,channel_id:room,...extra});
-  let expired=false, logins=0, reads=0;
+  let expired=false, logins=0, reads=0, offTopicType='O', offTopicMember=id;
   t.mock.method(globalThis,'fetch',async(url,{headers,body,redirect})=>{
     assert.equal(redirect,'error');
     assert.ok(url.startsWith(base));
@@ -208,6 +209,14 @@ test('factbot uses only explicit public Web and General mentions with separate h
     if (path==='teams/name/osai') return Response.json({id:'team'});
     if (path==='teams/team/channels/name/web') return Response.json({id:room,team_id:'team',type:'O'});
     if (path==='teams/team/channels/name/town-square') return Response.json({id:general,team_id:'team',type:'O'});
+    if (path==='teams/team/channels/name/off-topic') return Response.json({id:offTopic,team_id:'team',type:offTopicType});
+    if (path==='channels/'+offTopic+'/members/me') return Response.json({user_id:offTopicMember});
+    if (path==='channels/'+offTopic) return Response.json({type:offTopicType});
+    if (path.startsWith('channels/'+offTopic+'/posts?')) return Response.json({posts:[
+      post('web','web only'),post('off-old','off-topic only',{channel_id:offTopic,create_at:1})]});
+    if (path==='posts/off-root/thread') return Response.json({posts:[
+      post('off-root','off-topic thread',{channel_id:offTopic,create_at:2}),
+      post('foreign','wrong room',{root_id:'off-root',create_at:3})]});
     if (path==='channels/'+general+'/members/me') return Response.json({user_id:id});
     if (path==='channels/'+general) return Response.json({type:'O'});
     if (path.startsWith('channels/'+general+'/posts?')) return Response.json({posts:[
@@ -235,6 +244,12 @@ test('factbot uses only explicit public Web and General mentions with separate h
   expired=true;
   await site.login();
   site.open(({data})=>assert.equal(data.token,'session2'));
+  offTopicType='P';
+  await assert.rejects(event({seq_reply:1,status:'OK'}),/channel/);
+  offTopicType='O';
+  offTopicMember='wrong user';
+  await assert.rejects(event({seq_reply:1,status:'OK'}),/channel/);
+  offTopicMember=id;
   await event({seq_reply:1,status:'OK'});
   const send=(p,channel_type='O')=>event({event:'posted',data:{post:JSON.stringify(p),channel_type}});
   const ping=post('ping','@FACTBOT why?',{root_id:'root'});
@@ -246,13 +261,24 @@ test('factbot uses only explicit public Web and General mentions with separate h
   await send(ping);
   await send(post('next','@factbot next?',{user_id:'another',root_id:''}));
   await send(post('new','@factbot here?',{user_id:'third',channel_id:general}));
+  const offPing=post('off-ping','@factbot off topic?',{user_id:'fourth',channel_id:offTopic,root_id:'off-root'});
+  await send({...offPing,message:'unmentioned'});
+  await send({...offPing,edit_at:1});
+  await send(offPing,'P');
+  await send({...offPing,user_id:'third'});
+  await send(offPing);
+  await send(post('off-top','@factbot top level?',{user_id:'fifth',channel_id:offTopic}));
   assert.deepEqual(questions.map(([q,thread,channel,handle])=>[q,thread.map(p=>[p.speaker,p.text]),channel.map(p=>p.text),handle]),
     [['why?',[['asker','original'],['bot','answer']],['channel 1'],'factbot'],['next?',[],['channel 2'],'factbot'],
-     ['here?',[],['general only'],'factbot']]);
+     ['here?',[],['general only'],'factbot'],
+     ['off topic?',[['person 1','off-topic thread']],['off-topic only'],'factbot'],
+     ['top level?',[],['off-topic only'],'factbot']]);
   assert.deepEqual(sent,[
     {channel_id:room,root_id:'root',message:'yes'},
     {channel_id:room,message:'yes'},
-    {channel_id:general,message:'yes'}
+    {channel_id:general,message:'yes'},
+    {channel_id:offTopic,root_id:'off-root',message:'yes'},
+    {channel_id:offTopic,message:'yes'}
   ]);
 });
 

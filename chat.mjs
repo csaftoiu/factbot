@@ -19,9 +19,9 @@ export function mattermost(token, origin='http://127.0.0.1:8872') {
 
 const mmId = /^[a-z0-9]{26}$/;
 
-export function factbot(password,userId,webId,generalId,trial) {
-  const channels=new Map([[webId,'web'],[generalId,'town-square']]);
-  if (!password || channels.size!==2 || ![userId,webId,generalId].every(id=>/^[a-z0-9]{26}$/.test(id)))
+export function factbot(password,userId,webId,generalId,offTopicId,trial) {
+  const channels=new Map([[webId,'web'],[generalId,'town-square'],[offTopicId,'off-topic']]);
+  if (!password || channels.size!==3 || ![userId,webId,generalId,offTopicId].every(id=>mmId.test(id)))
     throw new Error('Invalid factbot configuration');
   if (trial && (!mmId.test(trial.userId) || trial.userId===userId || typeof trial.respond!=='function'))
     throw new Error('Invalid private trial configuration');
