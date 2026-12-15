@@ -28,15 +28,45 @@ const replyLinks = new RegExp([
 ].join('|'), 'gi');
 const rawLabel = new RegExp(String.raw`${urlStart}|(?<![\w.@])${bareHost}`, 'i');
 const unping = text=>text.replaceAll('@','@\u200b');
+const blockedMentions = new Set(['all','channel','here','everyone','group','factbot','osaidbot']);
+const speakerHandle = /^@([a-z0-9][a-z0-9._-]{0,63})$/i;
 
-function formatFactbotLinks(text) {
-  return text.replace(replyLinks, (match,code,ticks,label,wrapped,markdown,autolink,plain)=>{
-    if (match==='@') return unping(match);
+function contextMentions(bg) {
+  const allowed=new Set();
+  const add=speaker=>{
+    const name=typeof speaker==='string' ? speaker.match(speakerHandle)?.[1]?.toLowerCase() : null;
+    if (name && !blockedMentions.has(name)) allowed.add(name);
+  };
+  add(bg?.asker);
+  for (const list of [bg?.channel,bg?.thread,bg?.linkedPosts]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      add(item?.speaker);
+      add(item?.threadRoot?.speaker);
+    }
+  }
+  return allowed;
+}
+
+function formatFactbotLinks(text, allowedMentions) {
+  return text.replace(replyLinks, (match,code,ticks,label,wrapped,markdown,autolink,plain,offset,full)=>{
+    if (match==='@') {
+      if (allowedMentions?.size && (offset===0 || !/[\w.@]/.test(full[offset-1]))) {
+        const handle=full.slice(offset+1).match(/^([a-z0-9][a-z0-9._-]*)/i)?.[1]?.toLowerCase();
+        if (handle) {
+          const clean=handle.replace(/\.+$/,'');
+          if ((allowedMentions.has(handle) && !blockedMentions.has(handle)) ||
+              (clean && allowedMentions.has(clean) && !blockedMentions.has(clean)))
+            return '@';
+        }
+      }
+      return unping(match);
+    }
     if (code) {
       if (ticks) {
         const value=code.slice(ticks.length,-ticks.length).trim();
         if (standaloneUrl.test(value)) {
-          const formatted=formatFactbotLinks(value);
+          const formatted=formatFactbotLinks(value,allowedMentions);
           if (formatted!==value) return formatted;
         }
       }
@@ -232,41 +262,42 @@ export class SourceReadError extends Error {
   name='SourceReadError';
 }
 
-export function answerPublic(question, thread, channel, _handle, turnId) {
-  return answer(question,thread,channel,'factbot',undefined,undefined,{publicTurnId:turnId??randomUUID()});
+export function answerPublic(question, thread, channel, _handle, turnId, linkedPosts, asker) {
+  return answer(question,thread,channel,'factbot',undefined,undefined,{publicTurnId:turnId??randomUUID(),linkedPosts,asker});
 }
 
 export function createPublicAnswer(lookup) {
   if (!lookup) return answerPublic;
-  return async (question, thread, channel, _handle, turnId=randomUUID()) => {
+  return async (question, thread, channel, _handle, turnId=randomUUID(), linkedPosts=[], asker) => {
     try { readFactbotKey(); }
     catch { throw new FactbotAnswerError('credentials'); }
     const inThread=thread.length>0;
     let sources=[];
     try {
-      sources=await lookup(question,{thread,channel,turn:{turnId,scope:'public',inThread}});
+      sources=await lookup(question,{thread,channel,linkedPosts,asker,turn:{turnId,scope:'public',inThread}});
     } catch {
       console.warn('factbot public kb',JSON.stringify({
         turnId,inThread,selectionOutcome:'error',selectedIds:[],selected:[],
       }));
     }
     try {
-      return await answer(question,thread,channel,'factbot',sources,undefined,{publicTurnId:turnId});
+      return await answer(question,thread,channel,'factbot',sources,undefined,{publicTurnId:turnId,linkedPosts,asker});
     } catch (error) {
       if (error instanceof SourceReadError)
-        return answer(question,thread,channel,'factbot',[],undefined,{publicTurnId:turnId});
+        return answer(question,thread,channel,'factbot',[],undefined,{publicTurnId:turnId,linkedPosts,asker});
       throw error;
     }
   };
 }
 
-export async function answer(question, thread, channel, handle='osaidbot', sources, tool, {publicTurnId}={}) {
+export async function answer(question, thread, channel, handle='osaidbot', sources, tool, {publicTurnId, linkedPosts=[], asker}={}) {
   const fact=handle==='factbot';
   const now=new Date().toISOString();
   const date=fact ? now : now.slice(0,10);
   const context=fact && Array.isArray(sources)
     ? sources.map(({url,title,body})=>({url,title,body}))
     : [];
+  const linked=fact && Array.isArray(linkedPosts) ? linkedPosts : [];
   // A capped Factbot key must never spill into the shared pool.
   let account;
   try {
@@ -283,9 +314,11 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   const packet=fact
     ? {max_tokens:8192,reasoning:{enabled:true,exclude:true},...(context.length?noCompression:{})}
     : {max_tokens:512};
+  const bg={...(asker?{asker}:{}),channel,thread,...(linked.length?{linkedPosts:linked}:{})};
+  const allowedMentions=fact ? contextMentions(bg) : undefined;
   const factbotMessages=(system, evidence)=>[
     {role:'system',content:system},
-    {role:'user',content:JSON.stringify({date,background:{channel,thread},
+    {role:'user',content:JSON.stringify({date,background:bg,
       ...(context.length?{internalReferencePages:context}:{}),
       ...(evidence===undefined?{}:{completedPythonRuns:evidence})})},
     {role:'user',content:question},
@@ -306,6 +339,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
       inThread:thread.length>0,
       channelCount:channel.length,
       threadCount:thread.length,
+      ...(linked.length?{linkedCount:linked.length}:{}),
       sourceCount:context.length,
       requestBytes,
       budgetExceeded,
@@ -316,6 +350,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
       inThread:turn?.inThread??thread.length>0,
       channelCount:channel.length,
       threadCount:thread.length,
+      ...(linked.length?{linkedCount:linked.length}:{}),
       sourceCount:context.length,
       requestBytes,
       budgetExceeded,
@@ -325,7 +360,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   }
 
   function format(content) {
-    const text=fact ? formatFactbotLinks(content) : unping(content.trim());
+    const text=fact ? formatFactbotLinks(content,allowedMentions) : unping(content.trim());
     if (!text) throw new Error('incomplete answer');
     return text;
   }
@@ -398,13 +433,20 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   }
 }
 
-export function historyFormatter(bot, asker) {
+export function historyFormatter(bot, asker, userNames) {
   const speakers=new Map([[bot,'bot'],[asker,'asker']]);
-  function format(p) {
-    if (!speakers.has(p.user)) speakers.set(p.user,'person '+(speakers.size-1));
-    return {speaker:speakers.get(p.user),time:new Date(p.time).toISOString(),text:p.text.slice(0,1200)};
+  let others=0;
+  function format(p, maxChars=1200) {
+    const known=userNames?.get(p.user);
+    let speaker;
+    if (known) speaker='@'+known;
+    else {
+      if (!speakers.has(p.user)) speakers.set(p.user,'person '+(++others));
+      speaker=speakers.get(p.user);
+    }
+    return {speaker,time:new Date(p.time).toISOString(),text:p.text.slice(0,maxChars)};
   }
-  return (posts,count,limit,root) => {
+  const formatList=(posts,count,limit,root) => {
     const first=root?.text ? [format(root)] : [];
     const history=[];
     for (const p of posts.filter(p=>p!==root).slice(-count).reverse()) {
@@ -415,18 +457,40 @@ export function historyFormatter(bot, asker) {
     }
     return [...first,...history.reverse()];
   };
+  formatList.one=format;
+  return formatList;
+}
+
+export function formatLinkedPosts(format, posts=[]) {
+  return posts.map(p=>({
+    url:p.url,
+    ...(p.channelName?{channel:p.channelName}:{}),
+    ...format.one(p,2400),
+    ...(p.threadRoot?{threadRoot:format.one(p.threadRoot,1200)}:{}),
+  }));
 }
 
 // Build a fresh, bounded view for each explicit mention.
-async function background(site,msg) {
+async function background(site,msg,question) {
   const [history,replies]=await Promise.all([site.recent(msg),msg.root?site.thread(msg):[]]);
-  const format=historyFormatter(site.me,msg.user);
   const earlier=posts=>posts.filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && p.text)
     .sort((a,b)=>a.time-b.time);
-  const thread=earlier(replies).filter(p=>p.id===msg.root || p.root===msg.root);
-  const channel=earlier(history).filter(p=>!p.root && p.id!==msg.root);
-  const root=thread.find(p=>p.id===msg.root);
-  return [format(thread,199,24000,root),format(channel,40,12000)];
+  const threadPosts=earlier(replies).filter(p=>p.id===msg.root || p.root===msg.root);
+  const channelPosts=earlier(history).filter(p=>!p.root && p.id!==msg.root);
+  const root=threadPosts.find(p=>p.id===msg.root);
+  const linkedRaw=site.linkedPosts
+    ? await site.linkedPosts([question,...threadPosts.slice().reverse().map(p=>p.text)],msg)
+    : [];
+  const userIds=[site.me,msg.user,...channelPosts.map(p=>p.user),...threadPosts.map(p=>p.user),
+    ...linkedRaw.flatMap(p=>[p.user,p.threadRoot?.user])];
+  const userNames=site.usernames ? await site.usernames(userIds) : undefined;
+  const format=historyFormatter(site.me,msg.user,userNames);
+  const thread=format(threadPosts,199,24000,root);
+  const channel=format(channelPosts,40,12000);
+  const linkedPosts=formatLinkedPosts(format,linkedRaw);
+  const askerName=userNames?.get(msg.user);
+  const asker=askerName ? '@'+askerName : undefined;
+  return [thread,channel,linkedPosts,asker];
 }
 
 export function responder(generate,handle='osaidbot') {
@@ -458,10 +522,12 @@ export function responder(generate,handle='osaidbot') {
         let stage='history';
         try {
           if (fact) {
-            const [thread,channel]=await background(site,msg);
+            const [thread,channel,linkedPosts,asker]=await background(site,msg,question);
             if (!await site.isPublic(msg.room)) return;
             stage='generation';
-            reply=await generate(question,thread,channel,handle,turnId);
+            reply=(linkedPosts.length || asker)
+              ? await generate(question,thread,channel,handle,turnId,linkedPosts,asker)
+              : await generate(question,thread,channel,handle,turnId);
           } else {
             const earlier = msg.root ? (await site.thread(msg))
               .filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && p.text)

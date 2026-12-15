@@ -2,9 +2,10 @@ import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {answer,answerPublic,responder} from './answer.mjs';
+import {answer,answerPublic,createPublicAnswer,factbotComplete,privateTurn,responder} from './answer.mjs';
 import {privateResponder} from './private-trial.mjs';
-import {mattermost,rocket,factbot} from './chat.mjs';
+import {createKbLookup} from './kb.mjs';
+import {extractMattermostPostIds,mattermost,rocket,factbot} from './chat.mjs';
 
 test('respond once, only to a full mention in a public channel, with same-thread context',async()=>{
   const answers=[],posts=[];
@@ -269,7 +270,7 @@ test('factbot uses only explicit public Web, General and Off-Topic mentions with
   await send(offPing);
   await send(post('off-top','@factbot top level?',{user_id:'fifth',channel_id:offTopic}));
   assert.deepEqual(questions.map(([q,thread,channel,handle])=>[q,thread.map(p=>[p.speaker,p.text]),channel.map(p=>p.text),handle]),
-    [['why?',[['asker','original'],['bot','answer']],['channel 1'],'factbot'],['next?',[],['channel 2'],'factbot'],
+    [['why?',[['asker','original'],['@factbot','answer']],['channel 1'],'factbot'],['next?',[],['channel 2'],'factbot'],
      ['here?',[],['general only'],'factbot'],
      ['off topic?',[['person 1','off-topic thread']],['off-topic only'],'factbot'],
      ['top level?',[],['off-topic only'],'factbot']]);
@@ -457,4 +458,171 @@ test('Grok corpus replays all 100 mentions without leaking future answers',async
       expected=expected.replaceAll(raw,formatted);
     assert.deepEqual(posts,[expected],c.case);
   }
+});
+
+test('factbot resolves public OSAI permalinks safely into KB and answer context while blocking private, DM and foreign posts',async t=>{
+  const id=ch=>ch.repeat(26);
+  const bot=id('u'), web=id('w'), general=id('g'), offTopic=id('o'), legals=id('l');
+  const dmRoom=id('d'), privRoom=id('p'), delRoom=id('x'), otherTeamRoom=id('y');
+  const asker=id('a'), author=id('e'), rootAuthor=id('r');
+  const pubPost=id('1'), replyPost=id('2'), rootPost=id('3');
+  const dmPost=id('4'), groupPost=id('5'), privPost=id('6'), delRoomPost=id('7'), otherTeamPost=id('8');
+  const delPost=id('9'), futurePost=id('0'), sysPost=id('s'), selfPost=id('m'), fourthPost=id('f');
+
+  // 1. Extractor parses clean permalinks, deduplicates, caps at 3, ignores invalid/spoofed URLs
+  const extracted=extractMattermostPostIds([
+    `Check https://chat.rockylinux.org/osai/pl/${pubPost} ?, ` +
+    `[reply](https://chat.rockylinux.org/osai/pl/${replyPost}/) and ` +
+    `<https://chat.rockylinux.org/osai/pl/${pubPost}?dup=1> ` +
+    `http://chat.rockylinux.org/osai/pl/${dmPost} ` +
+    `https://chat.rockylinux.org.evil.com/osai/pl/${privPost} ` +
+    `https://evil.com/https://chat.rockylinux.org/osai/pl/${privPost} ` +
+    `https://chat.rockylinux.org/other/pl/${otherTeamPost} ` +
+    `https://chat.rockylinux.org/osai/pl/${delPost}/extra ` +
+    `https://chat.rockylinux.org/osai/pl/${selfPost}`,
+    `Earlier thread: https://chat.rockylinux.org/osai/pl/${rootPost}#frag ` +
+    `and https://chat.rockylinux.org/osai/pl/${fourthPost}`,
+  ],'https://chat.rockylinux.org','osai',{excludeId:selfPost});
+  assert.deepEqual(extracted,[pubPost,replyPost,rootPost]);
+
+  // 2. Adapter enforces public type O, non-deleted, OSAI team, non-future, and optional threadRoot
+  const dir=mkdtempSync(tmpdir()+'/factbot-pl-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  writeFileSync(dir+'/openrouter','dedicated-pl-key');
+  t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir,
+    AGENT_ROUTER_HOME:'https://router.invalid',AGENT_ROUTER_HOME_KEY:'fixture'});
+
+  const postsById=new Map([
+    [pubPost,{id:pubPost,channel_id:general,root_id:'',user_id:author,create_at:100,delete_at:0,type:'',
+      message:'https://openintelligence.foundation/protect-open-models/\n\nI have signed this.'}],
+    [rootPost,{id:rootPost,channel_id:legals,root_id:'',user_id:rootAuthor,create_at:90,delete_at:0,type:'',
+      message:'Root bill discussion in legals'}],
+    [replyPost,{id:replyPost,channel_id:legals,root_id:rootPost,user_id:author,create_at:110,delete_at:0,type:'',
+      message:'See section 4 on open weights'}],
+    [dmPost,{id:dmPost,channel_id:dmRoom,root_id:'',user_id:asker,create_at:100,delete_at:0,type:'',message:'SECRET-DM'}],
+    [groupPost,{id:groupPost,channel_id:id('k'),root_id:'',user_id:asker,create_at:100,delete_at:0,type:'',message:'SECRET-GROUP'}],
+    [privPost,{id:privPost,channel_id:privRoom,root_id:'',user_id:asker,create_at:100,delete_at:0,type:'',message:'SECRET-PRIV'}],
+    [delRoomPost,{id:delRoomPost,channel_id:delRoom,root_id:'',user_id:asker,create_at:100,delete_at:0,type:'',message:'SECRET-DELROOM'}],
+    [otherTeamPost,{id:otherTeamPost,channel_id:otherTeamRoom,root_id:'',user_id:asker,create_at:100,delete_at:0,type:'',message:'SECRET-OTHERTEAM'}],
+    [delPost,{id:delPost,channel_id:general,root_id:'',user_id:asker,create_at:100,delete_at:5,type:'',message:'SECRET-DELETED'}],
+    [futurePost,{id:futurePost,channel_id:general,root_id:'',user_id:asker,create_at:500,delete_at:0,type:'',message:'SECRET-FUTURE'}],
+    [sysPost,{id:sysPost,channel_id:general,root_id:'',user_id:asker,create_at:100,delete_at:0,type:'system_join_channel',message:'joined'}],
+  ]);
+  const channelsById=new Map([
+    [general,{id:general,name:'town-square',display_name:'General',type:'O',team_id:'osai-team',delete_at:0}],
+    [legals,{id:legals,name:'legals',display_name:'Legals',type:'O',team_id:'osai-team',delete_at:0}],
+    [dmRoom,{id:dmRoom,name:[asker,bot].sort().join('__'),type:'D',team_id:'',delete_at:0}],
+    [id('k'),{id:id('k'),name:'group',type:'G',team_id:'',delete_at:0}],
+    [privRoom,{id:privRoom,name:'secret',type:'P',team_id:'osai-team',delete_at:0}],
+    [delRoom,{id:delRoom,name:'archived',type:'O',team_id:'osai-team',delete_at:9}],
+    [otherTeamRoom,{id:otherTeamRoom,name:'rocky-pub',type:'O',team_id:'other-team',delete_at:0}],
+  ]);
+
+  const usersById=new Map([
+    [bot,{id:bot,username:'factbot'}],
+    [asker,{id:asker,username:'claudiu-s'}],
+    [author,{id:author,username:'esr'}],
+    [rootAuthor,{id:rootAuthor,username:'legal_lead'}],
+  ]);
+
+  const orRequests=[], posted=[], logs=[], userLookups=[];
+  for (const level of ['log','warn']) t.mock.method(console,level,(label,row)=>{
+    if (typeof label==='string' && label.startsWith('factbot ')) logs.push({label,row});
+  });
+
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    if (url==='https://router.invalid/used') return Response.json({});
+    if (url==='https://openrouter.ai/api/v1/chat/completions') {
+      const packet=JSON.parse(opts.body);
+      orRequests.push(packet);
+      if (packet.response_format?.json_schema?.name==='kb_relevance')
+        return Response.json({choices:[{finish_reason:'stop',message:{content:'{"relevant":true}'}}]});
+      if (packet.response_format?.json_schema?.name==='selected_sources')
+        return Response.json({choices:[{finish_reason:'stop',message:{content:'{"ids":[1]}'}}]});
+      return Response.json({id:'gen-pl-1',choices:[{finish_reason:'stop',native_finish_reason:'stop',
+        message:{content:'@esr signed it; see @esr., @legal_lead, @all, @channel, @here, @everyone, @factbot, @stranger, esr@example.com, `@esr`, [@esr](https://example.com), @esr.com.'}}],
+        usage:{prompt_tokens:200,completion_tokens:20}});
+    }
+    const parsed=new URL(url);
+    const path=parsed.pathname.replace('/api/v4/','');
+    if (path==='users/login') return Response.json({id:bot},{headers:{Token:'session'}});
+    if (path==='users/ids') {
+      const ids=JSON.parse(opts.body);
+      userLookups.push(ids);
+      return Response.json(ids.map(u=>usersById.get(u)).filter(Boolean));
+    }
+    if (path==='teams/name/osai') return Response.json({id:'osai-team',name:'osai',delete_at:0});
+    if (path===`channels/${general}/posts`) return Response.json({posts:{}});
+    if (path===`channels/${dmRoom}/posts`) return Response.json({posts:{}});
+    if (path===`channels/${dmRoom}/members`)
+      return Response.json([asker,bot].map(user_id=>({channel_id:dmRoom,user_id})));
+    const pm=path.match(/^posts\/([a-z0-9]{26})$/);
+    if (pm) return postsById.has(pm[1]) ? Response.json(postsById.get(pm[1])) : new Response(null,{status:404});
+    const cm=path.match(/^channels\/([a-z0-9]{26})$/);
+    if (cm) return channelsById.has(cm[1]) ? Response.json(channelsById.get(cm[1])) : new Response(null,{status:404});
+    assert.equal(path,'posts');
+    posted.push(JSON.parse(opts.body));
+    return Response.json({});
+  });
+
+  const corpus=[{
+    url:'https://osaidefense.org/principles/',title:'Principles',catalog:'Principles',
+    excerpt:'Open-weight principles',body:'Full principles text.',
+  }];
+  const lookup=createKbLookup(corpus,factbotComplete,()=>privateTurn.getStore());
+  const dmRespond=privateResponder(answer,lookup);
+  const site=factbot('fixture',bot,web,general,offTopic,{userId:asker,respond:dmRespond});
+  await site.login();
+  site.me=bot;
+
+  // Blocked targets must never resolve (checked individually past the 3-link cap)
+  for (const blocked of [dmPost,groupPost,privPost,delRoomPost,otherTeamPost,delPost,futurePost,sysPost,id('z')]) {
+    const res=await site.linkedPosts([`https://chat.rockylinux.org/osai/pl/${blocked}`],{id:selfPost,time:200});
+    assert.deepEqual(res,[],`blocked post ${blocked} must not resolve`);
+  }
+
+  // Public mention with linked General post + linked Legals reply resolves both + usernames into KB and answer
+  const onPublic=responder(createPublicAnswer(lookup),'factbot');
+  await onPublic(site,{
+    id:selfPost,room:general,root:'',user:asker,time:200,
+    text:`@factbot what is this https://chat.rockylinux.org/osai/pl/${pubPost} and https://chat.rockylinux.org/osai/pl/${replyPost} ?`,
+  });
+  assert.equal(posted.length,1);
+  assert.equal(userLookups.length,1);
+  assert.equal(orRequests.length,3); // gate, selection, answer
+  const gatePayload=JSON.parse(orRequests[0].messages[1].content);
+  const selPayload=JSON.parse(orRequests[1].messages[2].content);
+  const ansPayload=JSON.parse(orRequests[2].messages[1].content);
+  for (const bg of [gatePayload.background, selPayload.background, ansPayload.background]) {
+    assert.equal(bg.asker,'@claudiu-s');
+    assert.equal(bg.linkedPosts.length,2);
+    assert.equal(bg.linkedPosts[0].url,`https://chat.rockylinux.org/osai/pl/${pubPost}`);
+    assert.equal(bg.linkedPosts[0].channel,'General');
+    assert.equal(bg.linkedPosts[0].speaker,'@esr');
+    assert.match(bg.linkedPosts[0].text,/protect-open-models/);
+    assert.equal(bg.linkedPosts[0].threadRoot,undefined);
+    assert.equal(bg.linkedPosts[1].channel,'Legals');
+    assert.equal(bg.linkedPosts[1].speaker,'@esr');
+    assert.equal(bg.linkedPosts[1].threadRoot.speaker,'@legal_lead');
+    assert.equal(bg.linkedPosts[1].threadRoot.text,'Root bill discussion in legals');
+  }
+  assert.equal(posted[0].message,
+    '@esr signed it; see @esr., @legal_lead, @\u200ball, @\u200bchannel, @\u200bhere, @\u200beveryone, @\u200bfactbot, @\u200bstranger, ' +
+    'esr@\u200bexample.com, `@\u200besr`, [@\u200besr](https://example.com), @\u200besr.com.');
+  const ctxLog=logs.find(l=>l.label==='factbot public context');
+  assert.equal(JSON.parse(ctxLog.row).linkedCount,2);
+  assert.doesNotMatch(JSON.stringify(logs),new RegExp(`SECRET-|${pubPost}|protect-open-models|claudiu-s|legal_lead`));
+
+  // Private DM also resolves public OSAI links + cached usernames while blocking private/DM links
+  orRequests.length=0;
+  await dmRespond(site,{
+    id:id('q'),room:dmRoom,root:'',user:asker,time:200,
+    text:`what is this https://chat.rockylinux.org/osai/pl/${pubPost} and https://chat.rockylinux.org/osai/pl/${dmPost} ?`,
+  });
+  assert.equal(userLookups.length,1); // served from cache
+  const dmAnsBg=JSON.parse(orRequests.at(-1).messages[1].content).background;
+  assert.equal(dmAnsBg.asker,'@claudiu-s');
+  assert.equal(dmAnsBg.linkedPosts.length,1);
+  assert.equal(dmAnsBg.linkedPosts[0].url,`https://chat.rockylinux.org/osai/pl/${pubPost}`);
+  assert.equal(dmAnsBg.linkedPosts[0].speaker,'@esr');
 });

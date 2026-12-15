@@ -65,7 +65,7 @@ export function createKbLookup(sources, complete, getTurn) {
   });
   const maxPick = Math.min(24, sources.length);
 
-  return async (question, {thread = [], channel = [], signal, turn: turnOverride} = {}) => {
+  return async (question, {thread = [], channel = [], linkedPosts = [], asker, signal, turn: turnOverride} = {}) => {
     const turn = turnOverride ?? getTurn?.();
     const isPublic = turn?.scope === 'public';
     const logLabel = isPublic ? 'factbot public kb' : 'factbot private kb';
@@ -80,7 +80,12 @@ export function createKbLookup(sources, complete, getTurn) {
       inThread: turn?.inThread ?? thread.length > 0,
       catalogCount: sources.length,
     };
-    const background = {channel, thread};
+    const background = {
+      ...(asker ? {asker} : {}),
+      channel,
+      thread,
+      ...(linkedPosts.length ? {linkedPosts} : {}),
+    };
 
     const relevant = await complete('kb-gate', {
       max_tokens: 128,

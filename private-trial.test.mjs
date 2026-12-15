@@ -44,6 +44,10 @@ test('only the configured Rocky D pair can reach lookup, reset, or reply', async
       return Response.json(members.map(user_id=>({channel_id:dm,user_id})));
     }
     if (path==='channels/'+dm+'/posts') return Response.json({posts:roomPosts});
+    if (path==='users/ids') {
+      assert.deepEqual(JSON.parse(opts.body),[user]);
+      return Response.json([]);
+    }
     assert.equal(path,'posts','No cross-room request is permitted');
     posts.push(JSON.parse(opts.body));
     return Response.json({});
@@ -298,6 +302,7 @@ test('DM keeps channel and thread context like a channel, never crosses most rec
       const rows=threadMap.get(th[1])??[];
       return Response.json({posts:Object.fromEntries(rows.map(r=>[r.id,r]))});
     }
+    if (path==='users/ids') return Response.json([]);
     assert.equal(path,'posts');
     const out=JSON.parse(body);
     sent.push(out);
@@ -374,13 +379,13 @@ test('DM keeps channel and thread context like a channel, never crosses most rec
   }));
   assert.deepEqual(simplified,[
     {q:'first kb question',th:[],ch:[['asker','pre-reset thread root']],kb:true},
-    {q:'follow up in channel',th:[],ch:[['asker','pre-reset thread root'],['asker','first kb question'],['bot','reply-1']],kb:true},
+    {q:'follow up in channel',th:[],ch:[['asker','pre-reset thread root'],['asker','first kb question'],['@factbot','reply-1']],kb:true},
     {q:'main turn 1',th:[],ch:[],kb:false},
-    {q:'main turn 2',th:[],ch:[['asker','main turn 1'],['bot','reply-3']],kb:false},
-    {q:'reply in old thread after reset',th:[],ch:[['asker','main turn 1'],['bot','reply-3'],['asker','main turn 2'],['bot','reply-4']],kb:false},
-    {q:'reply in new thread',th:[['asker','new thread root']],ch:[['asker','main turn 1'],['bot','reply-3'],['asker','main turn 2'],['bot','reply-4']],kb:false},
+    {q:'main turn 2',th:[],ch:[['asker','main turn 1'],['@factbot','reply-3']],kb:false},
+    {q:'reply in old thread after reset',th:[],ch:[['asker','main turn 1'],['@factbot','reply-3'],['asker','main turn 2'],['@factbot','reply-4']],kb:false},
+    {q:'reply in new thread',th:[['asker','new thread root']],ch:[['asker','main turn 1'],['@factbot','reply-3'],['asker','main turn 2'],['@factbot','reply-4']],kb:false},
     {q:'after restart still on main',th:[],ch:[
-      ['asker','main turn 1'],['bot','reply-3'],['asker','main turn 2'],['bot','reply-4'],
+      ['asker','main turn 1'],['@factbot','reply-3'],['asker','main turn 2'],['@factbot','reply-4'],
       ['asker','new thread root'],['asker','after restart still on main'].slice(0,0),
     ].filter(x=>x.length),kb:false},
     {q:'fresh kb after reset',th:[],ch:[],kb:true},

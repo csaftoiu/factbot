@@ -18,6 +18,32 @@ export function mattermost(token, origin='http://127.0.0.1:8872') {
 }
 
 const mmId = /^[a-z0-9]{26}$/;
+const mmUsername = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const maxLinkedPosts = 3;
+
+export function extractMattermostPostIds(texts, origin, team, {max = maxLinkedPosts, excludeId} = {}) {
+  if (!origin || !team) return [];
+  const escapedOrigin = origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escapedTeam = team.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(
+    String.raw`(?<![\w./-])(${escapedOrigin}\/${escapedTeam}\/pl\/([a-z0-9]{26}))(?:\/)?(?=$|[^a-zA-Z0-9_/-])`,
+    'gi'
+  );
+  const seen = new Set(excludeId ? [excludeId] : []);
+  const ids = [];
+  for (const text of texts) {
+    if (typeof text !== 'string' || !text) continue;
+    pattern.lastIndex = 0;
+    for (const match of text.matchAll(pattern)) {
+      const id = match[2];
+      if (!mmId.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+      if (ids.length >= max) return ids;
+    }
+  }
+  return ids;
+}
 
 export function factbot(password,userId,webId,generalId,offTopicId,trial) {
   const channels=new Map([[webId,'web'],[generalId,'town-square'],[offTopicId,'off-topic']]);
@@ -56,6 +82,21 @@ function mmAdapter(origin,headers,scope) {
   const parse = p=>({id:p.id,room:p.channel_id,root:p.root_id,user:p.user_id,time:p.create_at,text:p.message});
   const postValues = posts=>Array.isArray(posts) ? posts : Object.values(posts??{});
   const byTime = (a,b)=>a.create_at-b.create_at || a.id.localeCompare(b.id);
+  let osaiTeamId;
+  const userCache=new Map();
+  const rememberUser=u=>{
+    if (!u || !mmId.test(u.id) || typeof u.username!=='string' || !mmUsername.test(u.username)) return;
+    if (userCache.size>=500) userCache.delete(userCache.keys().next().value);
+    userCache.set(u.id,{name:u.username.toLowerCase(),expires:Date.now()+600000});
+  };
+  async function getOsaiTeamId(signal) {
+    if (osaiTeamId) return osaiTeamId;
+    const team=await api('teams/name/osai',undefined,{signal});
+    if (!team || typeof team.id!=='string' || !team.id || team.delete_at ||
+        (team.name!==undefined && team.name!=='osai')) throw new Error('team');
+    osaiTeamId=team.id;
+    return osaiTeamId;
+  }
   return {
     name:'mattermost', url:origin.replace(/^http/,'ws')+'/api/v4/websocket',
     open(send) { this.me=undefined; send({seq:1,action:'authentication_challenge',data:{token:headers.Authorization.slice(7)}}); },
@@ -66,7 +107,9 @@ function mmAdapter(origin,headers,scope) {
         if (user.delete_at || user.roles!=='system_user') throw new Error('identity');
         if (scope) {
           if (user.username!=='factbot' || user.id!==scope.userId || user.is_bot) throw new Error('identity');
+          rememberUser(user);
           const team=await api('teams/name/osai');
+          osaiTeamId=team.id;
           await Promise.all([...scope.channels].map(async ([id,name])=>{
             const room=await api('teams/'+team.id+'/channels/name/'+name);
             const member=await api('channels/'+id+'/members/me');
@@ -197,6 +240,94 @@ function mmAdapter(origin,headers,scope) {
       const {posts}=await api('posts/'+m.root+'/thread');
       return Object.values(posts).filter(p=>!p.delete_at && !p.type).map(parse);
     },
+    ...(scope ? {
+      async usernames(ids, {signal}={}) {
+        const now=Date.now();
+        const out=new Map();
+        const missing=[];
+        const seen=new Set();
+        for (const id of ids) {
+          if (!mmId.test(id) || seen.has(id)) continue;
+          seen.add(id);
+          const cached=userCache.get(id);
+          if (cached && cached.expires>now) out.set(id,cached.name);
+          else missing.push(id);
+        }
+        for (let i=0; i<missing.length; i+=100) {
+          try {
+            const users=await api('users/ids',missing.slice(i,i+100),{signal});
+            if (Array.isArray(users)) {
+              for (const u of users) {
+                rememberUser(u);
+                if (u && mmId.test(u.id) && typeof u.username==='string' && mmUsername.test(u.username))
+                  out.set(u.id,u.username.toLowerCase());
+              }
+            }
+          } catch (err) {
+            if (signal?.aborted) throw err;
+          }
+        }
+        return out;
+      },
+      async linkedPosts(texts, m, {signal}={}) {
+        const ids=extractMattermostPostIds(texts,origin,'osai',{excludeId:m?.id});
+        if (!ids.length) return [];
+        let teamId;
+        try { teamId=await getOsaiTeamId(signal); }
+        catch (err) {
+          if (signal?.aborted) throw err;
+          return [];
+        }
+        const channels=new Map();
+        const getPublicOsaiChannel=async channelId=>{
+          if (channels.has(channelId)) return channels.get(channelId);
+          let room=null;
+          try {
+            const candidate=await api('channels/'+channelId,undefined,{signal});
+            if (candidate?.id===channelId && candidate.type==='O' && !candidate.delete_at &&
+                candidate.team_id===teamId) room=candidate;
+          } catch (err) {
+            if (signal?.aborted) throw err;
+          }
+          channels.set(channelId,room);
+          return room;
+        };
+        const validPost=(p,expectedId)=>p && p.id===expectedId && mmId.test(p.channel_id) &&
+          !p.delete_at && !p.type && typeof p.message==='string' && p.message.trim() &&
+          Number.isSafeInteger(p.create_at) && p.create_at>0 &&
+          (!Number.isSafeInteger(m?.time) || p.create_at<=m.time);
+        const resolved=[];
+        for (const id of ids) {
+          let p;
+          try { p=await api('posts/'+id,undefined,{signal}); }
+          catch (err) {
+            if (signal?.aborted) throw err;
+            continue;
+          }
+          if (!validPost(p,id)) continue;
+          const room=await getPublicOsaiChannel(p.channel_id);
+          if (!room) continue;
+          let threadRoot;
+          if (p.root_id && mmId.test(p.root_id)) {
+            try {
+              const root=await api('posts/'+p.root_id,undefined,{signal});
+              if (validPost(root,p.root_id) && !root.root_id &&
+                  root.channel_id===p.channel_id && root.create_at<=p.create_at)
+                threadRoot=parse(root);
+            } catch (err) {
+              if (signal?.aborted) throw err;
+            }
+          }
+          resolved.push({
+            ...parse(p),
+            url:`${origin}/osai/pl/${id}`,
+            channelName:room.display_name || room.name || undefined,
+            ...(threadRoot ? {threadRoot} : {}),
+          });
+        }
+        return resolved;
+      },
+    } : {}),
     post(m,message) {
       // Factbot follows the mention's location. OSAID Bot always threads.
       const root_id=m.root || (scope ? undefined : m.id);

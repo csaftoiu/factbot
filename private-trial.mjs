@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {historyFormatter, privateTurn} from './answer.mjs';
+import {formatLinkedPosts, historyFormatter, privateTurn} from './answer.mjs';
 import {progressReaction, turnBudget} from './tool-mode.mjs';
 
 const mention = /^@factbot(?:[,:](?=\s|$)|(?=\s|$))\s*/i;
@@ -98,10 +98,10 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
         turnMeta = turn;
         let aborted = false;
         await privateTurn.run(turn, async () => {
-          let thread = [];
-          let channel = [];
+          let channelPostsRaw = [];
+          let threadPostsRaw = [];
+          let threadRootRaw;
           let activeReset = resetState;
-          const format = historyFormatter(site.me, msg.user);
 
           if (site.trialHistory) {
             try {
@@ -121,12 +121,10 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
               resetState = newerReset(resetState, activeReset);
               const afterReset = p => p.time > activeReset.time && p.id !== activeReset.id &&
                 !isControlPost(p, site.me, msg.user);
-              const channelPosts = history.recent.filter(p => !p.root && p.id !== msg.root && afterReset(p));
-              channel = format(channelPosts, 40, 12000);
+              channelPostsRaw = history.recent.filter(p => !p.root && p.id !== msg.root && afterReset(p));
               if (msg.root) {
-                const threadPosts = history.thread.filter(p => (p.id === msg.root || p.root === msg.root) && afterReset(p));
-                const root = threadPosts.find(p => p.id === msg.root);
-                thread = format(threadPosts, 199, 24000, root);
+                threadPostsRaw = history.thread.filter(p => (p.id === msg.root || p.root === msg.root) && afterReset(p));
+                threadRootRaw = threadPostsRaw.find(p => p.id === msg.root);
               }
             } catch (err) {
               if (!budget?.signal.aborted) throw err;
@@ -136,15 +134,51 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
               budget?.check();
               const history = await site.trialThread(msg, budget?.signal);
               if (!history || !await site.isTrialDM(msg, budget?.signal)) { aborted = true; turnOutcome = 'aborted'; return; }
-              const posts = [history.root, ...history.replies].filter(p =>
+              threadPostsRaw = [history.root, ...history.replies].filter(p =>
                 (!Number.isSafeInteger(p?.time) || p.time > activeReset.time) &&
                 p?.id !== activeReset.id && !isControlPost(p, site.me, msg.user));
-              const root = posts.find(p => p === history.root);
-              thread = format(posts, 199, 24000, root);
+              threadRootRaw = threadPostsRaw.find(p => p === history.root);
             } catch (err) {
               if (!budget?.signal.aborted) throw err;
             }
           }
+
+          let linkedRaw = [];
+          if (site.linkedPosts) {
+            try {
+              budget?.check();
+              linkedRaw = await site.linkedPosts(
+                [question, ...threadPostsRaw.slice().reverse().map(p => p.text)],
+                msg,
+                {signal: budget?.signal}
+              );
+            } catch (err) {
+              if (!budget?.signal.aborted) throw err;
+            }
+          }
+
+          let userNames;
+          if (site.usernames) {
+            try {
+              budget?.check();
+              const userIds = [
+                site.me, msg.user,
+                ...channelPostsRaw.map(p => p.user),
+                ...threadPostsRaw.map(p => p.user),
+                ...linkedRaw.flatMap(p => [p.user, p.threadRoot?.user]),
+              ];
+              userNames = await site.usernames(userIds, {signal: budget?.signal});
+            } catch (err) {
+              if (!budget?.signal.aborted) throw err;
+            }
+          }
+
+          const format = historyFormatter(site.me, msg.user, userNames);
+          const channel = format(channelPostsRaw, 40, 12000);
+          const thread = threadPostsRaw.length ? format(threadPostsRaw, 199, 24000, threadRootRaw) : [];
+          const linkedPosts = formatLinkedPosts(format, linkedRaw);
+          const askerName = userNames?.get(msg.user);
+          const asker = askerName ? '@' + askerName : undefined;
 
           turn.mode = activeReset.mode;
           const useMain = activeReset.mode === 'main';
@@ -154,7 +188,12 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
           } else {
             try {
               budget?.check();
-              const selected = await lookup(question, {thread, channel, signal: budget?.signal});
+              const selected = await lookup(question, {
+                thread, channel,
+                ...(linkedPosts.length ? {linkedPosts} : {}),
+                ...(asker ? {asker} : {}),
+                signal: budget?.signal,
+              });
               budget?.check();
               sources = selected;
             } catch {
@@ -169,13 +208,18 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
           }
           if (!reply) {
             try {
+              const opts = (linkedPosts.length || asker)
+                ? {...(linkedPosts.length ? {linkedPosts} : {}), ...(asker ? {asker} : {})}
+                : undefined;
               reply = useMain
                 ? (tool
-                    ? await generate(question, thread, channel, 'factbot', undefined, {budget})
-                    : await generate(question, thread, channel, 'factbot'))
+                    ? await generate(question, thread, channel, 'factbot', undefined, {budget}, opts)
+                    : (opts ? await generate(question, thread, channel, 'factbot', undefined, undefined, opts)
+                            : await generate(question, thread, channel, 'factbot')))
                 : (tool
-                    ? await generate(question, thread, channel, 'factbot', sources, {budget})
-                    : await generate(question, thread, channel, 'factbot', sources));
+                    ? await generate(question, thread, channel, 'factbot', sources, {budget}, opts)
+                    : (opts ? await generate(question, thread, channel, 'factbot', sources, undefined, opts)
+                            : await generate(question, thread, channel, 'factbot', sources)));
             } catch (error) {
               turnOutcome = error.name === 'SourceReadError' ? 'source_budget_exceeded' : 'answer_error';
               reply = error.name === 'SourceReadError'
