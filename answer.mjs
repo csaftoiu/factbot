@@ -1,6 +1,9 @@
-import {randomUUID} from 'node:crypto';
+import {AsyncLocalStorage} from 'node:async_hooks';
+import {createHash, randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {toolInstruction, toolReply, wrapReply} from './tool-mode.mjs';
+
+export const privateTurn = new AsyncLocalStorage();
 
 const factbotPrompt = readFileSync(new URL('./factbot.txt', import.meta.url), 'utf8');
 const legacyPrompt = readFileSync(new URL('./osaidbot-legacy.txt', import.meta.url), 'utf8');
@@ -155,6 +158,22 @@ class SourceReadError extends Error {
   name='SourceReadError';
 }
 
+function logPrivateSources(info) {
+  const log=info.selectionOutcome==='error' || info.budgetExceeded ? console.warn : console.log;
+  log('factbot private sources',JSON.stringify(info));
+}
+
+function summarizeSubmitted(documents, sources) {
+  return documents.map(({id, title, body})=>({
+    id,
+    url:sources[id-1]?.url??null,
+    title,
+    bodyChars:body.length,
+    bodyBytes:Buffer.byteLength(body),
+    bodySha256:createHash('sha256').update(body).digest('hex'),
+  }));
+}
+
 async function selectSources(question, thread, sources, accountId, key, signal) {
   const pointers=sources.map(({title,description},i)=>({
     id:i+1, title:omitOsaidLinks(title), description:omitOsaidLinks(description)
@@ -212,15 +231,33 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   const {account_id,env}=account;
   const key=env.OPENROUTER_API_KEY;
   const budget=tool?.budget;
+  const turn=osaid ? privateTurn.getStore() : undefined;
+  const privateMeta=osaid ? {
+    turnId:turn?.turnId??randomUUID(),
+    mode:turn?.mode??(tool ? 'tool' : 'osaid'),
+    inThread:turn?.inThread??thread.length>0,
+    shortlistCount:sources.length,
+    shortlist:sources.map(({url,title},i)=>({id:i+1,url:url??null,title})),
+  } : undefined;
   let context=[];
+  let selectionOutcome=sources?.length ? null : 'skipped_empty';
+  let selectedIds=[];
   if (osaid && sources.length) {
     try {
       budget?.check();
       const documents=await selectSources(question,thread,sources,account_id,key,budget?.signal);
       budget?.check();
       context=documents;
+      selectionOutcome='ok';
+      selectedIds=documents.map(({id})=>id);
     } catch (error) {
-      if (!budget?.signal.aborted) throw error;
+      selectedIds=null;
+      if (!budget?.signal.aborted) {
+        logPrivateSources({...privateMeta,selectionOutcome:'error',selectedIds,submitted:[],
+          requestBytes:null,budgetExceeded:false});
+        throw error;
+      }
+      selectionOutcome='aborted';
     }
   }
   const packet={max_tokens:512,...(osaid?noCompression:{})};
@@ -237,7 +274,19 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
     {role:'user',content:JSON.stringify({date,channel,thread,question})},
   ];
   // UTF-8 bytes conservatively bound input tokens, leaving space in the model's 1M window.
-  if (context.length && Buffer.byteLength(JSON.stringify(messages)) > 900000)
+  const requestBytes=osaid ? Buffer.byteLength(JSON.stringify(messages)) : 0;
+  const budgetExceeded=Boolean(context.length && requestBytes > 900000);
+  if (osaid) {
+    logPrivateSources({
+      ...privateMeta,
+      selectionOutcome,
+      selectedIds,
+      submitted:budgetExceeded ? [] : summarizeSubmitted(context,sources),
+      requestBytes,
+      budgetExceeded,
+    });
+  }
+  if (budgetExceeded)
     throw new SourceReadError('Selected documents exceed the complete-read context budget');
 
   function format(content) {

@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
-import {responder,answer,answerPublic} from './answer.mjs';
-import {loadCorpus, rankSources, relevantSources} from './jev.mjs';
+import {responder,answer,answerPublic,privateTurn} from './answer.mjs';
+import {createPrivateLookup, loadCorpus} from './jev.mjs';
 import {privateResponder} from './private-trial.mjs';
 import {mattermost,rocket,factbot} from './chat.mjs';
 const {MM_TOKEN,MM_BOT_ID,MM_ORIGIN,ROCKET_ORIGIN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
@@ -81,8 +81,8 @@ if (rocky) {
     const sources=loadCorpus(FACTBOT_TRIAL_CORPUS);
     const key=readFileSync(CREDENTIALS_DIRECTORY+'/jev','utf8').trim();
     if (!key) throw new Error('Empty Jev credential');
-    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer, async (question, signal) =>
-      relevantSources(await rankSources(question,sources,key,undefined,signal)))};
+    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer,
+      createPrivateLookup(sources,key,()=>privateTurn.getStore()))};
   }
   connect(factbot(password,process.env.MM_USER_ID,process.env.MM_CHANNEL_ID,process.env.MM_GENERAL_CHANNEL_ID,trial));
 } else {

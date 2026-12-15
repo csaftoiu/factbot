@@ -1,4 +1,5 @@
-import {historyFormatter} from './answer.mjs';
+import {randomUUID} from 'node:crypto';
+import {historyFormatter, privateTurn} from './answer.mjs';
 import {progressReaction, turnBudget} from './tool-mode.mjs';
 
 const mention = /^@factbot(?:[,:](?=\s|$)|(?=\s|$))\s*/i;
@@ -50,41 +51,51 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000} = {})
       if (!question) reply = 'Send a question. Use “main” to use the standard Factbot answer.';
       else if (question.length > 6000) reply = 'Please shorten the question to 6,000 characters.';
       else {
-        let thread = [];
-        if (msg.root) {
-          try {
-            budget?.check();
-            const history = await site.trialThread(msg,budget?.signal);
-            if (!history || !await site.isTrialDM(msg,budget?.signal)) return;
-            thread = historyFormatter(site.me,msg.user)(history.replies,199,24000,history.root);
-          } catch (err) {
-            if (!budget?.signal.aborted) throw err;
+        const turn = {turnId: randomUUID(), mode: main ? 'main' : tool ? 'tool' : 'osaid', inThread: Boolean(msg.root)};
+        let aborted = false;
+        await privateTurn.run(turn, async () => {
+          let thread = [];
+          if (msg.root) {
+            try {
+              budget?.check();
+              const history = await site.trialThread(msg,budget?.signal);
+              if (!history || !await site.isTrialDM(msg,budget?.signal)) { aborted = true; return; }
+              thread = historyFormatter(site.me,msg.user)(history.replies,199,24000,history.root);
+            } catch (err) {
+              if (!budget?.signal.aborted) throw err;
+            }
           }
-        }
-        let sources = [];
-        if (!main) {
-          try {
-            budget?.check();
-            const selected = tool ? await lookup(question,budget.signal) : await lookup(question);
-            budget?.check();
-            sources = selected;
-          } catch {
-            if (!budget?.signal.aborted) reply = 'I couldn’t look up OSAI Defense sources. Try again, or prefix your question with “main”.';
+          let sources = [];
+          if (main) {
+            console.log('factbot private turn', JSON.stringify(turn));
+          } else {
+            try {
+              budget?.check();
+              const selected = tool ? await lookup(question,budget.signal) : await lookup(question);
+              budget?.check();
+              sources = selected;
+            } catch {
+              console.warn('factbot private lookup', JSON.stringify({
+                ...turn, outcome: budget?.signal.aborted ? 'aborted' : 'error'
+              }));
+              if (!budget?.signal.aborted) reply = 'I couldn’t look up OSAI Defense sources. Try again, or prefix your question with “main”.';
+            }
           }
-        }
-        if (!reply) {
-          try {
-            reply = main
-              ? await generate(question, thread, [], 'factbot')
-              : tool
-                ? await generate(question, thread, [], 'factbot', sources, {budget})
-                : await generate(question, thread, [], 'factbot', sources);
-          } catch (error) {
-            reply = error.name === 'SourceReadError'
-              ? 'I couldn’t read the complete source documents. Try again, or prefix your question with “main”.'
-              : 'I couldn’t get a complete answer from DeepSeek. Please try again.';
+          if (!reply) {
+            try {
+              reply = main
+                ? await generate(question, thread, [], 'factbot')
+                : tool
+                  ? await generate(question, thread, [], 'factbot', sources, {budget})
+                  : await generate(question, thread, [], 'factbot', sources);
+            } catch (error) {
+              reply = error.name === 'SourceReadError'
+                ? 'I couldn’t read the complete source documents. Try again, or prefix your question with “main”.'
+                : 'I couldn’t get a complete answer from DeepSeek. Please try again.';
+            }
           }
-        }
+        });
+        if (aborted) return;
       }
       if (await site.isTrialDM(msg)) await site.post(msg, reply);
     } finally {

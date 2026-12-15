@@ -1,11 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {factbot, mattermost} from './chat.mjs';
-import {answer} from './answer.mjs';
+import {answer, privateTurn} from './answer.mjs';
 import {privateResponder, parseQuestion} from './private-trial.mjs';
-import {rankSources, relevantSources} from './jev.mjs';
+import {createPrivateLookup, rankSources, relevantSources} from './jev.mjs';
 
 test('only the configured Rocky D pair can reach lookup or reply, including a rapid main/osaid pair', async t=>{
   const bot='z'.repeat(26), user='a'.repeat(26), outsider='b'.repeat(26);
@@ -290,4 +291,112 @@ test('private top-level messages stay fresh and verified replies use only their 
   ];
   assert.deepEqual(calls.map(([q,thread,...args])=>[q,thread.map(({speaker,text})=>[speaker,text]),...args]),expected);
   assert.deepEqual(sent.map(p=>p.root_id),[undefined,undefined,rootA,rootB,rootA]);
+});
+
+test('private DM logs shortlist scores, DeepSeek picks and submitted full docs without DM text', async t=>{
+  const dir=mkdtempSync(tmpdir()+'/factbot-privlog-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  writeFileSync(dir+'/openrouter','secret-openrouter-key');
+  t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir,
+    AGENT_ROUTER_HOME:'https://usage.invalid',AGENT_ROUTER_HOME_KEY:'secret-router-key'});
+  const logs=[], allLogs=[];
+  for (const level of ['log','warn']) t.mock.method(console,level,(label,row)=>{
+    if (typeof label==='string' && label.startsWith('factbot private ')) {
+      logs.push({level,label,row});
+      allLogs.push({level,label,row});
+    }
+  });
+  const corpus=[
+    {url:'https://osaidefense.org/',title:'Homepage',description:'Home case',body:'Full homepage body text.'},
+    {url:'https://osaidefense.org/principles/',title:'Principles',description:'Eight principles',body:'Full principles body text.'},
+  ];
+  let scores=[2.6, 2.9];
+  let pickIds=[2, 1];
+  const answerRequests=[];
+  t.mock.method(globalThis,'fetch',async (url, opts)=>{
+    const body=JSON.parse(opts.body);
+    if (url==='https://usage.invalid/used') return Response.json({});
+    if (url==='https://api.typesafe.ai/v1/systemone') {
+      return Response.json({answers:Object.fromEntries(scores.map((score,i)=>[i,{score}])),usage:{input_tokens:10}});
+    }
+    assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
+    if (body.response_format) {
+      return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify({ids:pickIds})}}],
+        usage:{prompt_tokens:50,completion_tokens:5,cost:0.001}});
+    }
+    answerRequests.push(body);
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'SECRET-BOT-REPLY-TEXT'}}],
+      usage:{prompt_tokens:200,completion_tokens:10,cost:0.002}});
+  });
+  const site={me:'z'.repeat(26),isTrialDM:async()=>true,post:async()=>{}};
+  const respond=privateResponder(answer,createPrivateLookup(corpus,'secret-jev-key',()=>privateTurn.getStore()));
+  const send=(id,text)=>respond(site,{id,user:'a'.repeat(26),room:'d'.repeat(26),text,time:100});
+
+  await send('m'.repeat(26),'osaid SECRET-USER-QUESTION-1');
+  assert.equal(logs.length,2);
+  const [short1, src1]=logs.map(({level,label,row})=>({level,label,...JSON.parse(row)}));
+  assert.equal(short1.label,'factbot private shortlist');
+  assert.equal(src1.label,'factbot private sources');
+  assert.equal(short1.turnId,src1.turnId);
+  assert.match(short1.turnId,/^[a-f0-9-]{36}$/);
+  assert.equal(short1.mode,'osaid');
+  assert.equal(short1.inThread,false);
+  assert.equal(short1.rankedCount,2);
+  assert.equal(short1.topLevel,3.9);
+  assert.deepEqual(short1.shortlist,[
+    {id:1,level:3.9,url:corpus[1].url,title:corpus[1].title},
+    {id:2,level:3.6,url:corpus[0].url,title:corpus[0].title},
+  ]);
+  assert.equal(short1.topBelowCutoff,undefined);
+  assert.equal(src1.selectionOutcome,'ok');
+  assert.deepEqual(src1.selectedIds,[2,1]);
+  const sentSources=JSON.parse(answerRequests[0].messages[1].content).osaidSources;
+  assert.deepEqual(src1.submitted,sentSources.map(({id,title,body})=>({
+    id, url:id===1 ? corpus[1].url : corpus[0].url, title,
+    bodyChars:body.length, bodyBytes:Buffer.byteLength(body),
+    bodySha256:createHash('sha256').update(body).digest('hex'),
+  })));
+  assert.equal(src1.requestBytes,Buffer.byteLength(JSON.stringify(answerRequests[0].messages)));
+  assert.equal(src1.budgetExceeded,false);
+
+  logs.length=0;
+  scores=[1.2, 0.5];
+  await send('n'.repeat(26),'osaid SECRET-USER-QUESTION-2');
+  const [short2, src2]=logs.map(({level,label,row})=>({level,label,...JSON.parse(row)}));
+  assert.equal(short2.turnId,src2.turnId);
+  assert.equal(short2.shortlistCount,0);
+  assert.deepEqual(short2.shortlist,[]);
+  assert.equal(short2.topBelowCutoff.length,2);
+  assert.equal(short2.topBelowCutoff[0].url,corpus[0].url);
+  assert.equal(src2.selectionOutcome,'skipped_empty');
+  assert.deepEqual(src2.selectedIds,[]);
+  assert.deepEqual(src2.submitted,[]);
+
+  logs.length=0;
+  scores=[3.0, 2.5];
+  pickIds=[99];
+  await send('p'.repeat(26),'osaid SECRET-USER-QUESTION-3');
+  const [, src3]=logs.map(({level,label,row})=>({level,label,...JSON.parse(row)}));
+  assert.equal(src3.level,'warn');
+  assert.equal(src3.selectionOutcome,'error');
+  assert.equal(src3.selectedIds,null);
+  assert.deepEqual(src3.submitted,[]);
+
+  logs.length=0;
+  await send('q'.repeat(26),'main SECRET-USER-QUESTION-4');
+  assert.equal(logs.length,1);
+  assert.equal(logs[0].label,'factbot private turn');
+  assert.equal(JSON.parse(logs[0].row).mode,'main');
+
+  logs.length=0;
+  pickIds=[1];
+  const huge=[{url:'https://osaidefense.org/huge/',title:'Huge',description:'Big',body:'x'.repeat(900001)}];
+  await assert.rejects(answer('SECRET-USER-QUESTION-5',[], [], 'factbot', huge), {name:'SourceReadError'});
+  const [src5]=logs.map(({level,label,row})=>({level,label,...JSON.parse(row)}));
+  assert.equal(src5.level,'warn');
+  assert.equal(src5.budgetExceeded,true);
+  assert.deepEqual(src5.selectedIds,[1]);
+  assert.deepEqual(src5.submitted,[]);
+
+  assert.doesNotMatch(JSON.stringify(allLogs),/SECRET-|secret-|m{26}|n{26}|p{26}|q{26}|a{26}/);
 });

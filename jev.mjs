@@ -95,10 +95,47 @@ export async function rankSources(question, sources, key, recordUsage, signal) {
   }
 }
 
-export function relevantSources(ranked) {
+export function shortlistCandidates(ranked) {
   // Let the reader judge the whole shortlist once Jev finds a plausible match.
   if (!(ranked[0]?.level >= MIN_RELEVANCE)) return [];
   const articles = new Set(ranked.filter(({source}) => !source.url.startsWith(TRACKER))
     .slice(0, TOP_OUTSIDE_TRACKER));
-  return ranked.filter((candidate, i) => i < TOP || articles.has(candidate)).map(({source}) => source);
+  return ranked.filter((candidate, i) => i < TOP || articles.has(candidate));
+}
+
+export function relevantSources(ranked) {
+  return shortlistCandidates(ranked).map(({source}) => source);
+}
+
+export function summarizeRanking(ranked, shortlist = shortlistCandidates(ranked)) {
+  const round = level => Number.isFinite(level) ? Math.round(level * 100) / 100 : null;
+  const entry = ({source, level}, i) => ({
+    ...(i === undefined ? {} : {id: i + 1}),
+    level: round(level),
+    url: source.url,
+    title: source.title,
+  });
+  return {
+    rankedCount: ranked.length,
+    minRelevance: MIN_RELEVANCE,
+    topLevel: ranked.length ? round(ranked[0].level) : null,
+    shortlistCount: shortlist.length,
+    shortlist: shortlist.map((candidate, i) => entry(candidate, i)),
+    ...(shortlist.length ? {} : {topBelowCutoff: ranked.slice(0, 5).map(candidate => entry(candidate))}),
+  };
+}
+
+export function createPrivateLookup(sources, key, getTurn, recordUsage) {
+  return async (question, signal) => {
+    const ranked = await rankSources(question, sources, key, recordUsage, signal);
+    const shortlist = shortlistCandidates(ranked);
+    const turn = getTurn?.();
+    console.log('factbot private shortlist', JSON.stringify({
+      turnId: turn?.turnId ?? null,
+      mode: turn?.mode ?? null,
+      inThread: turn?.inThread ?? null,
+      ...summarizeRanking(ranked, shortlist),
+    }));
+    return shortlist.map(({source}) => source);
+  };
 }
