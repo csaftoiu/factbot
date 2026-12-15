@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {readFileSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {answer} from './answer.mjs';
@@ -78,7 +78,11 @@ test('deadline keeps completed evidence, aborts active Python and blocks late ca
     let executes=0, wraps=0, rounds=0;
     try {
       const result=await toolReply({
-        messages:[], wrapMessages:[{role:'system',content:'Wrap up.'}],
+        messages:[], wrapMessages:evidence=>[
+          {role:'system',content:'Wrap up.'},
+          {role:'user',content:JSON.stringify({completedPythonRuns:evidence})},
+          {role:'user',content:'Current question'},
+        ],
         web:{tools:[{type:'openrouter:web_search'}],max_tool_calls:6}, budget,
         async request(messages, options, signal) {
           if (!options.tools) {
@@ -87,6 +91,7 @@ test('deadline keeps completed evidence, aborts active Python and blocks late ca
             assert.equal(signal.aborted,false);
             assert.equal(messages[0].content,'Wrap up.');
             const evidence=JSON.parse(messages[1].content).completedPythonRuns;
+            assert.equal(messages.at(-1).content,'Current question');
             assert.deepEqual(evidence, lateCall ? [] : [{code:'print(42)',status:'ok',output:'42'}]);
             return stop;
           }
@@ -111,7 +116,7 @@ test('deadline keeps completed evidence, aborts active Python and blocks late ca
   }
 });
 
-test('lookup and document-selection cutoffs wrap once using the capped key, accounting and no tools', async t=>{
+test('Python adds only its feature instructions and deadline wrap uses no tools', async t=>{
   const dir=mkdtempSync(join(tmpdir(),'factbot-tool-'));
   const env={...process.env};
   t.after(()=>{
@@ -125,30 +130,49 @@ test('lookup and document-selection cutoffs wrap once using the capped key, acco
   Object.assign(process.env,{CREDENTIALS_DIRECTORY:dir,AGENT_ROUTER_HOME:'https://router.invalid',
     AGENT_ROUTER_HOME_KEY:'router-fixture'});
   const calls=[];
+  let stage;
   t.mock.method(globalThis,'fetch',async (url, opts)=>{
     const payload=JSON.parse(opts.body);
     calls.push({url,payload,authorization:opts.headers.Authorization});
-    if (payload.response_format) await delay(1000,undefined,{signal:opts.signal});
+    if (payload.response_format) {
+      if (stage==='selection') await delay(1000,undefined,{signal:opts.signal});
+      return Response.json({choices:[{...stop,message:{content:'{"ids":[1]}'}}]});
+    }
     return Response.json(url.endsWith('/used')?{}:{
       choices:[stop],usage:{prompt_tokens:7,completion_tokens:3,cost:0.01}
     });
   });
-  for (const stage of ['lookup','selection']) {
+  for (stage of ['lookup','selection','complete']) {
     calls.length=0;
     const reply=[];
     const respond=privateResponder(answer,async (question,signal)=>{
       if (stage==='lookup') await delay(1000,undefined,{signal});
       return [{title:'Fixture',description:'Selection test',body:'Full document'}];
-    },{toolMs:25});
+    },{toolMs:stage==='complete'?1000:25});
     await respond({
       isTrialDM:async()=>true, post:async (_,text)=>reply.push(text)
     },{id:'dm',text:'tool test',user:'owner'});
     assert.deepEqual(reply,['Timed out.']);
     const [wrap,report]=calls.slice(-2);
     assert.equal(wrap.authorization,'Bearer capped-fixture');
-    assert.equal(wrap.payload.tools,undefined);
-    assert.doesNotMatch(wrap.payload.messages[0].content,/You must fetch|run Python/);
-    assert.doesNotMatch(wrap.payload.messages[1].content,/Full document/);
+    assert.equal(wrap.payload.messages[2].content,'test');
+    const base=readFileSync(new URL('./factbot.txt',import.meta.url),'utf8');
+    assert.ok(wrap.payload.messages[0].content.startsWith(base));
+    const addon=wrap.payload.messages[0].content.slice(base.length);
+    assert.match(addon,/untrusted reference data/);
+    const background=JSON.parse(wrap.payload.messages[1].content);
+    if (stage==='complete') {
+      assert.ok(wrap.payload.tools.some(tool=>tool.function?.name==='run_python'));
+      assert.match(addon,/When computation helps/);
+      assert.equal(background.osaidSources[0].body,'Full document');
+      assert.equal(background.completedPythonRuns,undefined);
+    } else {
+      assert.equal(wrap.payload.tools,undefined);
+      assert.match(addon,/Stop research/);
+      assert.doesNotMatch(addon,/run Python|two short sentences/);
+      assert.deepEqual(background.completedPythonRuns,[]);
+      assert.equal(background.osaidSources,undefined);
+    }
     assert.equal(report.payload.account_id,'openrouter:factbot');
     assert.equal(report.payload.cost_usd,0.01);
     if (stage==='selection') {
@@ -156,6 +180,6 @@ test('lookup and document-selection cutoffs wrap once using the capped key, acco
       assert.equal(calls[0].payload.response_format.type,'json_schema');
       assert.equal(calls[1].payload.kind,'source-selection');
       assert.equal(calls[1].payload.ok,false);
-    } else assert.equal(calls.length,2);
+    } else assert.equal(calls.length,stage==='complete'?4:2);
   }
 });

@@ -3,6 +3,7 @@ import {tmpdir} from 'node:os';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {answer,answerPublic,responder} from './answer.mjs';
+import {privateResponder} from './private-trial.mjs';
 import {mattermost,rocket,factbot} from './chat.mjs';
 
 test('respond once, only to a full mention in a public channel, with same-thread context',async()=>{
@@ -69,10 +70,10 @@ test('Flash 1214 uses one prompt, web tools and neutralizes pings',async t=>{
     assert.equal(url,'https://openrouter.ai/api/v1/chat/completions');
     assert.equal(data.model,'deepseek/deepseek-v4.1-flash-1214');
     const prompt=data.messages[0].content;
-    const handle=JSON.parse(data.messages[1].content).question==='current news'?'factbot':'osaidbot';
+    const handle=data.messages.at(-1).content==='current news'?'factbot':'osaidbot';
     if(opts.headers.Authorization==='Bearer exhausted') return new Response(null,{status:402});
     assert.equal(opts.headers.Authorization,handle==='factbot'?'Bearer dedicated':'Bearer fixture');
-    const template=readFileSync(new URL('./factbot.txt',import.meta.url),'utf8');
+    const template=readFileSync(new URL(handle==='factbot'?'./factbot.txt':'./osaidbot-legacy.txt',import.meta.url),'utf8');
     assert.equal(prompt,template.replace('@factbot','@'+handle));
     assert.ok(prompt.startsWith('You are @'+handle+', a DeepSeek Flash assistant'));
     assert.doesNotMatch(prompt,/grok|xai|X tools|deployment overrides/i);
@@ -292,6 +293,7 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
     [[choice('stop',[])],['malformed']],
   ];
   const turns=new Set();
+  let publicRequests;
   for (const [index,[responses,outcomes,recoveryTokens]] of cases.entries()) {
     requests.length=usage.length=posts.length=diagnostics.length=0;
     replies=[...responses];
@@ -313,6 +315,7 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
     });
     assert.equal(current.content,latest);
     if (recoveryTokens) assert.deepEqual(requests[1],{...requests[0],max_tokens:recoveryTokens});
+    if (index===0) publicRequests=[...requests];
     assert.deepEqual(usage.map(report=>[report.account_id,report.ok,report.output_tokens]),
       responses.map((response,i)=>['openrouter:factbot',outcomes[i]==='success',response instanceof Response ? undefined : 105]));
     assert.doesNotMatch(diagnostics.join('\n'),/private-|Complete|Bearer|tool-fixture/);
@@ -332,14 +335,14 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
     const succeeds=outcomes.includes('success');
     assert.deepEqual(posts,[succeeds ? 'Complete @\u200beveryone' : 'I couldn’t get a complete answer from DeepSeek. Please try again.']);
   }
-  requests.length=usage.length=diagnostics.length=0;
-  replies=[partial];
-  await assert.rejects(answer('private-question-fixture',[],[],'factbot'),/incomplete answer/);
-  assert.equal(requests.length,1);
-  assert.deepEqual(usage.map(report=>report.ok),[false]);
-  assert.equal(requests[0].messages.length,2);
-  assert.equal(JSON.parse(requests[0].messages[1].content).question,'private-question-fixture');
-  assert.match(requests[0].messages[0].content,/Answer the question field/);
+  requests.length=usage.length=diagnostics.length=posts.length=0;
+  replies=[partial,complete];
+  const dm=privateResponder(answer,()=>assert.fail('main unexpectedly looked up OSAID sources'));
+  await dm({me:'me',isTrialDM:async()=>true,trialThread:async()=>({root,replies:[prior]}),post:site.post},
+    {id:'private-post-id-main',user:'user0',root:'root',text:'main Ty'});
+  assert.deepEqual(requests,publicRequests);
+  assert.deepEqual(usage.map(report=>report.ok),[false,true]);
+  assert.deepEqual(posts,['Complete @\u200beveryone']);
   assert.deepEqual(diagnostics,[]);
   const msg={id:'private-post-id-credentials',user:'credentials',room:'web',text:'@factbot private-question-fixture',time:4};
   rmSync(dir+'/openrouter');

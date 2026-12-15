@@ -177,11 +177,8 @@ export async function toolReply({request, messages, wrapMessages, web, budget, e
   return wrapReply(request, wrapMessages, evidence);
 }
 
-export async function wrapReply(request, messages, evidence = []) {
-  const choice = await request([
-    ...messages,
-    {role:'user', content:JSON.stringify({completedPythonRuns:evidence})}
-  ], {}, AbortSignal.timeout(10_000));
+export async function wrapReply(request, wrapMessages, evidence = []) {
+  const choice = await request(wrapMessages(evidence), {}, AbortSignal.timeout(10_000));
   if (choice?.finish_reason !== 'stop' || !choice.message?.content?.trim())
     throw new Error('Incomplete timeout answer');
   return choice.message.content;

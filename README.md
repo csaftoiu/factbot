@@ -27,4 +27,4 @@ Factbot requires Node.js 24+ and has no npm dependencies.
 
 ## License and attribution
 
-This repository is licensed under the [GNU Affero General Public License, version 3](LICENSE). The [public Factbot system prompt](factbot-public.txt) adapts xAI’s [published X bot prompt](https://github.com/xai-org/grok-prompts/blob/a7c186f5ccac95875c0041aed60398f6ecb6d6c7/ask_grok_system_prompt.j2) under the same license. Factbot has no X integration or affiliation with xAI.
+This repository is licensed under the [GNU Affero General Public License, version 3](LICENSE). The [Factbot system prompt](factbot.txt) adapts xAI’s [published X bot prompt](https://github.com/xai-org/grok-prompts/blob/a7c186f5ccac95875c0041aed60398f6ecb6d6c7/ask_grok_system_prompt.j2) under the same license. Factbot has no X integration or affiliation with xAI.

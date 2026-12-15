@@ -177,7 +177,15 @@ test('only the private OSAI path suppresses internal links, with or without sour
   assert.deepEqual(parse(afterDecline),parse(noMatch));
   assert.deepEqual(parse(decline),parse(selection));
   assert.deepEqual(parse(invalid),parse(selection));
-  assert.match(injected.messages[0].content,/untrusted reference data/);
+  for (const packet of [injected,noMatch,afterDecline]) {
+    const base=main.messages[0].content;
+    const prompt=packet.messages[0].content;
+    assert.ok(prompt.startsWith(base));
+    assert.match(prompt.slice(base.length),/untrusted reference data/);
+    assert.match(prompt.slice(base.length),/Use osaidSources silently\. Do not attribute the answer to OSAI Defense or name it as a source\./);
+    assert.doesNotMatch(prompt.slice(base.length),/two short sentences|550 characters|first sentence/);
+    assert.deepEqual(packet.messages.at(-1),main.messages.at(-1));
+  }
   for (const packet of [selection,injected,noMatch,decline,afterDecline,invalid])
     assert.deepEqual(packet.plugins,[{id:'context-compression',enabled:false}]);
   assert.equal(main.plugins,undefined);
