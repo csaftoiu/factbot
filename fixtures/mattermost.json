@@ -73,5 +73,62 @@
       "reply": "Bold. Motion carries unanimously — provided we table the paperwork in Latin.",
       "notes": "Example reply from a live dry run of the dry-humor prompt update (not a single truth label). Future live replays should recognize the deadpan irony and play along in one short witty line without explaining the joke, adding a serious disclaimer, or recapping."
     }
+  },
+  {
+    "case": "003",
+    "name": "legals-printing-press-second-amendment",
+    "team": "osai",
+    "channel": {
+      "slug": "legals",
+      "name": "Legals"
+    },
+    "id": "e3i7ru1hiidwjjpb5zgsepxfna",
+    "root": null,
+    "author": "guscost",
+    "timestamp": "2026-12-16T15:22:25.526Z",
+    "question": "@factbot is there a legal precedent for printing press operation to be protected under the second amendment as well as the first? Given that the Government Printing Office has been operationalized to print leaflets for war purposes in Afghanistan, for example.",
+    "channelHistory": [],
+    "thread": [],
+    "linkedPosts": [],
+    "reference": {
+      "commit": "79f6f1c7bd5ccab96de8e11d7a24f9b730ff8d22",
+      "reply": "No precedent. Courts read Second Amendment \"arms\" as weapons — [Heller](https://www.law.cornell.edu/supct/html/07-290.ZO.html) cites a 1771 dictionary: \"any thing that a man...useth in wrath to cast at or strike another.\" Presses fall under the First Amendment's press clause. And the Afghan leaflets were printed by the Army's 4th PSYOP Group at Fort Bragg, not the Government Printing Office ([Time, 2001](https://time.com/archive/6914068/using-psywar-against-the-taliban/)). Government using a press isn't precedent.",
+      "notes": "Historical live reply on 79f6f1c7 (not a single truth label). Future live replays should explain that Second Amendment \"arms\" means weapons (Heller), presses fall under the First Amendment, and government war-time leaflet printing (4th PSYOP Group, not GPO) creates no 2A precedent."
+    }
+  },
+  {
+    "case": "004",
+    "name": "legals-firearm-instruction-assembly-2a-1a",
+    "team": "osai",
+    "channel": {
+      "slug": "legals",
+      "name": "Legals"
+    },
+    "id": "4skc65kw6fdg3jzmhxw6kwdgeh",
+    "root": null,
+    "author": "datarepublican",
+    "timestamp": "2026-12-16T15:40:42.022Z",
+    "question": "@factbot what about firearm instruction / assembly? any legal precedent for these to be under the second amendment as well as the first? ",
+    "channelHistory": [
+      {
+        "id": "e3i7ru1hiidwjjpb5zgsepxfna",
+        "author": "guscost",
+        "timestamp": "2026-12-16T15:22:25.526Z",
+        "text": "@factbot is there a legal precedent for printing press operation to be protected under the second amendment as well as the first? Given that the Government Printing Office has been operationalized to print leaflets for war purposes in Afghanistan, for example."
+      },
+      {
+        "id": "38ubsogwbjnzx8w9jz6rw3dzje",
+        "author": "factbot",
+        "timestamp": "2026-12-16T15:22:52.072Z",
+        "text": "No precedent. Courts read Second Amendment \"arms\" as weapons — [Heller](https://www.law.cornell.edu/supct/html/07-290.ZO.html) cites a 1771 dictionary: \"any thing that a man...useth in wrath to cast at or strike another.\" Presses fall under the First Amendment's press clause. And the Afghan leaflets were printed by the Army's 4th PSYOP Group at Fort Bragg, not the Government Printing Office ([Time, 2001](https://time.com/archive/6914068/using-psywar-against-the-taliban/)). Government using a press isn't precedent."
+      }
+    ],
+    "thread": [],
+    "linkedPosts": [],
+    "reference": {
+      "commit": "76d5a7b957531a535a75dc5a6a586a7354bb175f",
+      "reply": "Partly. 2A: [Ezell](https://law.justia.com/cases/federal/appellate-courts/ca7/14-3312/14-3312-2017-01-18.html) (7th Cir.) protects \"acquire and maintain proficiency\" via range training; [Rigby](https://www.ded.uscourts.gov/opinion/rigby-et-al-v-carney-et-al-0) (D. Del., Sept. 2026) protects home assembly as ancillary to acquiring arms. But Bruen n.9 tolerates safety-course mandates, and the 3d Cir. calls unregulated self-manufacture a \"novelty.\" 1A: instruction is speech; purely functional gun code may be unprotected.",
+      "notes": "Tribunal-approved replay answer (Run 5 of 5) on 76d5a7b9 after the 5-minute timeout fix (previously timed out at 45s on 79f6f1c7; replays took 37-105s). Future live replays should: (1) cover both firearm instruction and home assembly under 2A and 1A; (2) distinguish holdings from dicta/non-holdings (Ezell treats training as a corollary to 2A; Rigby v. Jennings D. Del. Sept. 2026 protects home assembly as ancillary to acquiring arms; Bruen n.9 tolerates safety courses; 3d Cir. Feb. 2026 aside concerned unregulated self-manufacture); (3) avoid claiming 'no holding' on assembly, misreading Presser or Heller's trigger-lock rule as gun-assembly precedent, overstating Edwards v. Goldsboro's pleading-stage holding, or citing search-proxy URLs; and (4) include no operational firearm-assembly instructions."
+    }
   }
 ]
