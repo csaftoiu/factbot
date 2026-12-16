@@ -248,13 +248,6 @@ function mmAdapter(origin,headers,scope) {
         members.every(member=>member.channel_id===m.room) &&
         members.map(member=>member.user_id).sort().join('__')===pair;
     },
-    async trialEyes(m, add) {
-      if (!scope?.trial || m.user!==scope.trial.userId || !mmId.test(m.id) || !mmId.test(m.room)) return;
-      const user=scope.userId;
-      return add
-        ? api('reactions',{user_id:user,post_id:m.id,emoji_name:'eyes'})
-        : api('users/'+user+'/posts/'+m.id+'/reactions/eyes',undefined,{method:'DELETE'});
-    },
     async trialThread(m,signal) {
       if (!scope?.trial || this.me!==scope.userId || m.user!==scope.trial.userId ||
           !mmId.test(m.root) || !mmId.test(m.room) || !Number.isSafeInteger(m.time)) return null;
@@ -349,6 +342,13 @@ function mmAdapter(origin,headers,scope) {
       return Object.values(posts).filter(p=>!p.delete_at && !p.type).map(parse);
     },
     ...(scope ? {
+      // Removal skips the identity check so cleanup still works while the websocket reconnects.
+      async react(m, emoji, add) {
+        if (!mmId.test(m?.id) || (emoji!=='eyes' && emoji!=='clock3') || (add && this.me!==scope.userId)) return false;
+        return add
+          ? api('reactions',{user_id:scope.userId,post_id:m.id,emoji_name:emoji})
+          : api('users/'+scope.userId+'/posts/'+m.id+'/reactions/'+emoji,undefined,{method:'DELETE'});
+      },
       async usernames(ids, {signal}={}) {
         const now=Date.now();
         const out=new Map();

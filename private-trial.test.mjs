@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
+import {setTimeout as delay} from 'node:timers/promises';
 import {factbot, mattermost} from './chat.mjs';
-import {answer, createPublicAnswer, factbotComplete, privateTurn, responder} from './answer.mjs';
+import {answer, createPublicAnswer, factbotComplete, incompleteReply, privateTurn, responder} from './answer.mjs';
 import {privateResponder, parseQuestion} from './private-trial.mjs';
 import {createKbLookup, loadCorpus} from './kb.mjs';
 
@@ -469,6 +470,48 @@ test('private DM logs gate, picks, submitted sha256, and context budget without 
   assert.equal(ctxHuge.budgetExceeded,true);
 
   assert.doesNotMatch(JSON.stringify(allLogs),/SECRET-|secret-|m{26}|n{26}|p{26}|q{26}|a{26}/);
+});
+
+test('regular DM turn shows progress and honours the deadline', async t=>{
+  const dir=mkdtempSync(tmpdir()+'/factbot-dmdeadline-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  writeFileSync(dir+'/openrouter','fixture');
+  t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir,AGENT_ROUTER_HOME:'https://usage.invalid'});
+  for (const level of ['log','warn']) t.mock.method(console,level,()=>{});
+  let requests=0;
+  t.mock.method(globalThis,'fetch',async (url,{signal})=>{
+    if (url==='https://usage.invalid/used') return Response.json({});
+    requests++;
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+  });
+  const events=[];
+  const site=extra=>({
+    me:'z'.repeat(26), isTrialDM:async()=>true,
+    react:async(_,emoji,add)=>{ events.push(`${add?'add':'remove'} ${emoji}`); },
+    post:async(_,text)=>{ events.push('post '+text); },
+    ...extra,
+  });
+  const sorted=()=>[...events.slice(0,3),...events.slice(3).sort()];
+  const removals=['remove clock3','remove eyes'];
+  const timing={eyesMs:5, clockMs:15, turnMs:60};
+  const send=(respond,s,id)=>respond(s,{id,user:'a'.repeat(26),room:'d'.repeat(26),text:'question',time:10});
+
+  const slow=privateResponder(async()=>{ await delay(40); return 'answer'; },async()=>[],timing);
+  await send(slow,site(),'slow');
+  assert.deepEqual(sorted(),['add eyes','add clock3','post answer',...removals]);
+
+  // A hanging OpenRouter request is cut at the turn deadline; the fallback is posted once.
+  events.length=0;
+  await send(privateResponder(answer,async()=>[],timing),site(),'hang');
+  assert.equal(requests,1);
+  assert.deepEqual(sorted(),['add eyes','add clock3','post '+incompleteReply,...removals]);
+
+  // History that outlasts the deadline ends the turn the same way.
+  events.length=0;
+  const stuck=site({trialHistory:(_,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)))});
+  await send(privateResponder(answer,async()=>[],timing),stuck,'history');
+  assert.equal(requests,1);
+  assert.deepEqual(sorted(),['add eyes','add clock3','post '+incompleteReply,...removals]);
 });
 
 test('public @factbot shares the unified prompt and KB lookup, degrades gracefully on KB errors, and logs zero public text', async t=>{

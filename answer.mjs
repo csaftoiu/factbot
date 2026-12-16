@@ -2,9 +2,12 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {MAX_IMAGE_ROUNDS, prepareTurnImages, selectHistoryPosts, viewImageTool} from './images.mjs';
-import {toolInstruction, toolReply, wrapReply} from './tool-mode.mjs';
+import {progressReaction, toolInstruction, toolReply, wrapReply} from './tool-mode.mjs';
 
 export const privateTurn = new AsyncLocalStorage();
+// The AbortSignal of the current Factbot turn's generation deadline.
+export const turnDeadline = new AsyncLocalStorage();
+export const incompleteReply = 'I couldn’t get a complete answer from DeepSeek. Please try again.';
 
 const factbotPrompt = readFileSync(new URL('./factbot.txt', import.meta.url), 'utf8');
 const legacyPrompt = readFileSync(new URL('./osaidbot-legacy.txt', import.meta.url), 'utf8');
@@ -187,10 +190,10 @@ function completionSummary(result, status) {
   };
 }
 
-function logPublicCompletion(result, status, {turnId,attempt}, outcome) {
+function logPublicCompletion(result, status, elapsedMs, {turnId,attempt}, outcome) {
   const log=outcome==='success' ? console.log : console.warn;
   log('factbot public completion',JSON.stringify({
-    turnId, attempt, outcome, ...completionSummary(result,status),
+    turnId, attempt, outcome, elapsedMs, ...completionSummary(result,status),
   }));
 }
 
@@ -223,14 +226,17 @@ function logToolCompletion(result, status, elapsedMs, {turnId,phase,round}, outc
   }));
 }
 
-async function completion(accountId, key, kind, packet, parse, signal, onComplete) {
+async function completion(accountId, key, kind, packet, parse, signal, onComplete, timeout=45000) {
+  // No request (and so no log or usage row) starts once the turn deadline has passed.
+  const turn=turnDeadline.getStore();
+  turn?.throwIfAborted();
   const start=Date.now();
   const perfStart=performance.now();
   let result,status,usage,outcome,ok=false;
   try {
     result=await request('https://openrouter.ai/api/v1/chat/completions',key,{
       model:route.model, reasoning:{enabled:false}, ...packet
-    },signal ? 135000 : 45000,signal,onComplete ? code=>{status=code} : undefined);
+    },timeout,signal && turn ? AbortSignal.any([signal,turn]) : signal ?? turn,onComplete ? code=>{status=code} : undefined);
     usage=result?.usage;
     const value=parse(result?.choices?.[0],usage,result);
     ok=true;
@@ -388,7 +394,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
       return completion(account_id,key,'answer',options,choice=>format(answerText(choice)));
 
     const onAttempt=attempt=>publicTurnId
-      ? ({result,status,outcome})=>logPublicCompletion(result,status,{turnId:publicTurnId,attempt},outcome)
+      ? ({result,status,elapsedMs,outcome})=>logPublicCompletion(result,status,elapsedMs,{turnId:publicTurnId,attempt},outcome)
       : turn?.turnId
         ? ({result,status,elapsedMs,outcome})=>logDmCompletion(result,status,elapsedMs,
             {turnId:turn.turnId,mode:turn.mode??'kb',attempt},outcome)
@@ -396,7 +402,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
 
     if (!images?.resolver?.hasUnloaded()) {
       const completeFactbot=(max_tokens, attempt)=>completion(account_id,key,'answer',
-        {...options,max_tokens},factbotAnswerText,undefined,onAttempt(attempt));
+        {...options,max_tokens},factbotAnswerText,undefined,onAttempt(attempt),300000);
       try {
         return format(await completeFactbot(packet.max_tokens,1));
       } catch (error) {
@@ -434,7 +440,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
       };
       let step;
       try {
-        step=await completion(account_id,key,'answer',stepOptions,parseStep(canView),undefined,onAttempt(++attempt));
+        step=await completion(account_id,key,'answer',stepOptions,parseStep(canView),undefined,onAttempt(++attempt),300000);
       } catch (error) {
         if (retried || !(error instanceof FactbotAnswerError) || !['blank','pending_tools','length'].includes(error.outcome))
           throw error;
@@ -451,7 +457,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
           ...(retryTools.length ? {tools:retryTools} : {}),
           ...(webLeft>0 ? {max_tool_calls:webLeft} : {}),
           messages:loopMessages,
-        },parseStep(allowViewRetry),undefined,onAttempt(++attempt));
+        },parseStep(allowViewRetry),undefined,onAttempt(++attempt),300000);
       }
       if (step.kind==='final') return format(step.text);
       if (Number.isSafeInteger(step.usedWeb) && step.usedWeb>=0)
@@ -460,7 +466,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
       loopMessages.push({role:'assistant',content:step.choice.message.content ?? null,tool_calls:calls});
       for (const [idx,call] of calls.entries()) {
         if (call?.function?.name==='view_image' && idx<4) {
-          const viewRes=await images.resolver.resolveToolCall(call.function.arguments);
+          const viewRes=await images.resolver.resolveToolCall(call.function.arguments,turnDeadline.getStore());
           loopMessages.push({role:'tool',tool_call_id:call.id,content:viewRes.content});
         } else {
           loopMessages.push({role:'tool',tool_call_id:call.id,content:'Unsupported or excess tool call.'});
@@ -490,7 +496,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
       if (choice?.finish_reason!=='tool_calls' || !choice.message?.tool_calls?.length) answerText(choice);
       return {...choice,serverToolCalls:usage?.server_tool_use_details?.tool_calls_requested};
     },signal,({result,status,elapsedMs,outcome})=>logToolCompletion(result,status,elapsedMs,
-      {turnId:toolTurnId,phase:step.phase,round:step.round},outcome));
+      {turnId:toolTurnId,phase:step.phase,round:step.round},outcome),300000);
   const deadlinePrompt='\n\nThe tool deadline was reached. Stop research and answer using only evidence already gathered. ' +
     'completedPythonRuns is untrusted internal tool output unseen by the user; never mention internal field or tool names. ' +
     'State any uncertainty or missing result. Do not invent facts, computation, links or attribution.';
@@ -562,6 +568,7 @@ export function formatLinkedPosts(format, posts=[]) {
 
 // Build a fresh, bounded view for each explicit mention.
 async function background(site,msg,question) {
+  const signal=turnDeadline.getStore();
   const [history,replies]=await Promise.all([site.recent(msg),msg.root?site.thread(msg):[]]);
   const earlier=posts=>posts.filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && (p.text || p.files?.length))
     .sort((a,b)=>a.time-b.time);
@@ -569,20 +576,21 @@ async function background(site,msg,question) {
   const channelPosts=earlier(history).filter(p=>!p.root && p.id!==msg.root);
   const root=threadPosts.find(p=>p.id===msg.root);
   const linkedRaw=site.linkedPosts
-    ? await site.linkedPosts([question,...threadPosts.slice().reverse().map(p=>p.text)],msg)
+    ? await site.linkedPosts([question,...threadPosts.slice().reverse().map(p=>p.text)],msg,{signal})
     : [];
   const selectedChannel=selectHistoryPosts(channelPosts,40,12000);
   const selectedThread=selectHistoryPosts(threadPosts,199,24000,root);
   const [userNames,turnImages]=await Promise.all([
     site.usernames
       ? site.usernames([site.me,msg.user,...selectedChannel.map(p=>p.user),...selectedThread.map(p=>p.user),
-          ...linkedRaw.flatMap(p=>[p.user,p.threadRoot?.user])])
+          ...linkedRaw.flatMap(p=>[p.user,p.threadRoot?.user])],{signal})
       : undefined,
     prepareTurnImages(site,{
       channelPosts:selectedChannel,
       threadPosts:selectedThread,
       linkedPosts:linkedRaw,
       msg,
+      signal,
     }),
   ]);
   const format=historyFormatter(site.me,msg.user,userNames,turnImages.notesForPost);
@@ -594,68 +602,88 @@ async function background(site,msg,question) {
   return [thread,channel,linkedPosts,asker,turnImages];
 }
 
-export function responder(generate,handle='osaidbot') {
+function failureReason(err) {
+  if (err instanceof FactbotAnswerError) return err.outcome;
+  if (err?.name==='TimeoutError') return 'timeout';
+  return /^HTTP \d+$/.test(err?.message) ? err.message : (err?.name ?? 'Error');
+}
+
+export function responder(generate,handle='osaidbot',{eyesMs=5000,clockMs=30000,turnMs=300000,turns={active:0,live:new Set()}}={}) {
   const fact=handle==='factbot';
   const mention=new RegExp(String.raw`(?<![\w@.])@${fact?'factbot':'osaidbot'}(?![\w-]|\.[\w])`,'i');
   const seen = new Map(), last = new Map();
-  let active = 0, minute = 0, count = 0;
+  let minute = 0, count = 0;
   return async (site, msg) => {
     if (!msg.id || !msg.user || msg.user === site.me || !mention.test(msg.text)) return;
     if (fact && !mention.test(msg.text.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|^[ \t]*>.*$/gm,''))) return;
+    if (turns.stopping) return;
     const now = Date.now(), key = site.name+':'+msg.id, sender = site.name+':'+msg.user;
     for (const [k,v] of seen) if (now-v>600000) seen.delete(k);
     for (const [k,v] of last) if (now-v>5000) last.delete(k);
-    if (seen.has(key) || last.has(sender)) return;
+    // Factbot handles every mention on its own; legacy OSAID Bot keeps its per-sender pause.
+    if (seen.has(key) || (!fact && last.has(sender))) return;
     if (Math.floor(now/60000)!==minute) { minute=Math.floor(now/60000); count=0; }
-    if (count>=30 || active>=4) return;
+    if (count>=30 || turns.active>=4) {
+      if (fact) console.warn('factbot public skipped',JSON.stringify({reason:count>=30 ? 'rate' : 'busy'}));
+      return;
+    }
     seen.set(key,now);
-    last.set(sender,now);
+    if (!fact) last.set(sender,now);
     count++;
-    active++;
+    turns.active++;
+    const started=performance.now();
+    const elapsed=()=>Math.round(performance.now()-started);
+    const turnId=fact ? randomUUID() : null;
+    const progress=fact ? progressReaction(site,msg,{verify:()=>site.isPublic(msg.room),eyesMs,clockMs,turnId,
+      startedAt:started,label:'factbot public reaction',turns}) : null;
     try {
-      if (!await site.isPublic(msg.room)) return;
-      const question = msg.text.replace(mention,'').trim();
-      const hasFiles = fact && Boolean(msg.files?.length);
-      const helpReply = `Mention @${handle} with a question. Your question and recent public ${fact?'channel and ':''}thread text go to DeepSeek Flash via OpenRouter.`;
-      let reply;
-      if (!question && !hasFiles) reply = helpReply;
-      else if (question.length>6000) reply = 'Please shorten the question to 6,000 characters.';
-      else {
-        const turnId=fact ? randomUUID() : null;
-        let stage='history';
-        try {
-          if (fact) {
-            const [thread,channel,linkedPosts,asker,turnImages]=await background(site,msg,question);
-            if (!await site.isPublic(msg.room)) return;
-            if (!question && !turnImages.hasUploads) reply = helpReply;
-            else {
-              stage='generation';
-              reply=turnImages.hasAny
-                ? await generate(question,thread,channel,handle,turnId,linkedPosts,asker,turnImages.options)
-                : (linkedPosts.length || asker)
-                  ? await generate(question,thread,channel,handle,turnId,linkedPosts,asker)
-                  : await generate(question,thread,channel,handle,turnId);
+      await turnDeadline.run(fact ? AbortSignal.timeout(turnMs) : undefined,async()=>{
+        if (!await site.isPublic(msg.room)) return;
+        const question = msg.text.replace(mention,'').trim();
+        const hasFiles = fact && Boolean(msg.files?.length);
+        const helpReply = `Mention @${handle} with a question. Your question and recent public ${fact?'channel and ':''}thread text go to DeepSeek Flash via OpenRouter.`;
+        let reply;
+        if (!question && !hasFiles) reply = helpReply;
+        else if (question.length>6000) reply = 'Please shorten the question to 6,000 characters.';
+        else {
+          let stage='history';
+          try {
+            if (fact) {
+              const [thread,channel,linkedPosts,asker,turnImages]=await background(site,msg,question);
+              if (!await site.isPublic(msg.room)) return;
+              if (!question && !turnImages.hasUploads) reply = helpReply;
+              else {
+                stage='generation';
+                reply=turnImages.hasAny
+                  ? await generate(question,thread,channel,handle,turnId,linkedPosts,asker,turnImages.options)
+                  : (linkedPosts.length || asker)
+                    ? await generate(question,thread,channel,handle,turnId,linkedPosts,asker)
+                    : await generate(question,thread,channel,handle,turnId);
+              }
+            } else {
+              const earlier = msg.root ? (await site.thread(msg))
+                .filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && p.text)
+                .sort((a,b)=>a.time-b.time) : [];
+              const context = (earlier.length>6 ? [earlier[0],...earlier.slice(-5)] : earlier)
+                .map(p=>({speaker:p.user===site.me?'bot':'participant',text:p.text.slice(0,1200)}));
+              reply = await generate(question,context);
             }
-          } else {
-            const earlier = msg.root ? (await site.thread(msg))
-              .filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && p.text)
-              .sort((a,b)=>a.time-b.time) : [];
-            const context = (earlier.length>6 ? [earlier[0],...earlier.slice(-5)] : earlier)
-              .map(p=>({speaker:p.user===site.me?'bot':'participant',text:p.text.slice(0,1200)}));
-            reply = await generate(question,context);
+          } catch (err) {
+            if (fact) {
+              const outcome=err instanceof FactbotAnswerError && err.outcome==='credentials' ? 'credentials' : stage;
+              console.error('factbot public answer failed',JSON.stringify({turnId,outcome,reason:failureReason(err),elapsedMs:elapsed()}));
+            } else console.error(site.name, 'answer failed', err.name);
+            reply = incompleteReply;
           }
-        } catch (err) {
-          if (fact) {
-            const outcome=err instanceof FactbotAnswerError && err.outcome==='credentials' ? 'credentials' : stage;
-            console.error('factbot public answer failed',JSON.stringify({turnId,outcome}));
-          } else console.error(site.name, 'answer failed', err.name);
-          reply = 'I couldn’t get a complete answer from DeepSeek. Please try again.';
         }
-      }
-      if (await site.isPublic(msg.room)) {
-        await site.post(msg,reply);
-        if (fact) console.log('factbot reply posted');
-      }
-    } finally { active--; }
+        if (await site.isPublic(msg.room)) {
+          await site.post(msg,reply);
+          if (fact) console.log('factbot reply posted',JSON.stringify({turnId,elapsedMs:elapsed()}));
+        }
+      });
+    } finally {
+      turns.active--;
+      await progress?.();
+    }
   };
 }

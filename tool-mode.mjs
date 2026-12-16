@@ -3,7 +3,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {MAX_IMAGE_ROUNDS, viewImageTool} from './images.mjs';
 import {blockedSandboxIPs, sandboxHttp, SandboxHttpError} from './sandbox-http.mjs';
 
-const RUN_LIMIT = 120_000;
+const RUN_LIMIT = 290_000;
 const SOURCE_LIMIT = 16_384;
 const OUTPUT_LIMIT = 8_192;
 const RUNS = 6;
@@ -56,50 +56,89 @@ export function turnBudget(ms = RUN_LIMIT) {
   };
 }
 
-export function progressReaction(site, msg, delay = 5000, meta) {
-  const state = {added: false};
-  let addition;
+const errorName = err => /^HTTP \d+$/.test(err?.message) ? err.message : (err?.name ?? 'Error');
+
+// Shows 👀 and then 🕒 on a slow turn's post. The returned cleanup removes every
+// reaction that was attempted; it is idempotent and never throws.
+export function progressReaction(site, msg, {verify, eyesMs = 5000, clockMs = 30000, turnId, startedAt, label, turns} = {}) {
+  const state = {added: false, clockAdded: false};
+  if (typeof site?.react !== 'function' || turns?.stopping) {
+    const noop = async () => {};
+    noop.state = state;
+    return noop;
+  }
+  const start = startedAt ?? performance.now();
+  const log = (emoji, action, error) => {
+    const row = JSON.stringify({turnId, emoji, action, elapsedMs: Math.round(performance.now() - start), ...(error ? {error} : {})});
+    (action === 'added' || action === 'removed' ? console.log : console.warn)(label, row);
+  };
   let closed = false;
-  const elapsed = () => meta?.startedAt != null ? Math.round(performance.now() - meta.startedAt) : null;
-  const timer = setTimeout(() => {
-    addition = (async () => {
-      if (await site.isTrialDM(msg) && !closed) {
-        try {
-          await site.trialEyes(msg, true);
-          state.added = true;
-          if (meta?.turnId)
-            console.log('factbot tool eyes', JSON.stringify({turnId: meta.turnId, action: 'added', elapsedMs: elapsed()}));
-        } catch (err) {
-          if (meta?.turnId)
-            console.warn('factbot tool eyes', JSON.stringify({turnId: meta.turnId, action: 'add_failed', error: err.name, elapsedMs: elapsed()}));
-          else console.error(site.name, 'eyes add failed', err.name);
-        }
-        return true;
-      }
-    })().catch(err => console.error(site.name, 'eyes verification failed', err.name));
-  }, Math.max(0, delay));
-  const cleanup = async () => {
-    closed = true;
-    clearTimeout(timer);
-    if (await addition) {
-      try {
-        try { await site.trialEyes(msg, false); }
-        catch (err) {
-          if (/^HTTP (?!408$|429$|5\d\d$)\d+$/.test(err.message)) throw err;
-          await sleep(250);
-          await site.trialEyes(msg, false);
-        }
-        if (meta?.turnId && state.added)
-          console.log('factbot tool eyes', JSON.stringify({turnId: meta.turnId, action: 'removed', elapsedMs: elapsed()}));
-      } catch (err) {
-        if (meta?.turnId)
-          console.warn('factbot tool eyes', JSON.stringify({turnId: meta.turnId, action: 'remove_failed', error: err.name, elapsedMs: elapsed()}));
-        else console.error(site.name, 'eyes removal failed', err.name);
-      }
+  const attempted = new Set();
+  const inFlight = new Set();
+  const add = async emoji => {
+    try {
+      if (!await verify()) return;
+    } catch (err) {
+      log(emoji, 'verify_failed', errorName(err));
+      return;
+    }
+    if (closed) return;
+    try {
+      if (await site.react(msg, emoji, true) === false) return;
+      attempted.add(emoji);
+      if (emoji === 'eyes') state.added = true;
+      else state.clockAdded = true;
+      log(emoji, 'added');
+    } catch (err) {
+      // The POST may have landed; remove it at cleanup either way.
+      attempted.add(emoji);
+      log(emoji, 'add_failed', errorName(err));
     }
   };
+  const schedule = (emoji, delay) => setTimeout(() => {
+    const pending = add(emoji);
+    inFlight.add(pending);
+    pending.finally(() => inFlight.delete(pending));
+  }, Math.max(0, delay - (performance.now() - start)));
+  const timers = [schedule('eyes', eyesMs), schedule('clock3', clockMs)];
+  const remove = async emoji => {
+    try {
+      try { await site.react(msg, emoji, false); }
+      catch (err) {
+        if (err?.message !== 'HTTP 404') {
+          if (/^HTTP (?!408$|429$|5\d\d$)\d+$/.test(err?.message)) throw err;
+          await sleep(250);
+          try { await site.react(msg, emoji, false); }
+          catch (retryErr) { if (retryErr?.message !== 'HTTP 404') throw retryErr; }
+        }
+      }
+      log(emoji, 'removed');
+    } catch (err) {
+      log(emoji, 'remove_failed', errorName(err));
+    }
+  };
+  let done;
+  const cleanup = () => done ??= (async () => {
+    closed = true;
+    for (const timer of timers) clearTimeout(timer);
+    await Promise.all(inFlight);
+    await Promise.all([...attempted].map(remove));
+    turns?.live?.delete(cleanup);
+  })();
   cleanup.state = state;
+  turns?.live?.add(cleanup);
   return cleanup;
+}
+
+// Stops new turns and reactions, then removes outstanding reactions within the grace period.
+export async function stopTurns(turns, graceMs = 35000) {
+  turns.stopping = true;
+  let timer;
+  await Promise.race([
+    Promise.all([...turns.live].map(cleanup => cleanup())),
+    new Promise(resolve => { timer = setTimeout(resolve, graceMs); }),
+  ]);
+  clearTimeout(timer);
 }
 
 const python = {type:'function', function:{

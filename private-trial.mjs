@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {formatLinkedPosts, historyFormatter, privateTurn} from './answer.mjs';
+import {formatLinkedPosts, historyFormatter, incompleteReply, privateTurn, turnDeadline} from './answer.mjs';
 import {prepareTurnImages, selectHistoryPosts} from './images.mjs';
 import {progressReaction, turnBudget} from './tool-mode.mjs';
 
@@ -41,9 +41,11 @@ function isControlPost(post, botId, userId) {
   return false;
 }
 
-export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defaultMode = 'kb', resetFloor = 0} = {}) {
+export function privateResponder(generate, lookup, {
+  toolMs, eyesMs = 5000, clockMs = 30000, turnMs = 300000, defaultMode = 'kb', resetFloor = 0,
+  turns = {active: 0, live: new Set()},
+} = {}) {
   const seen = new Map();
-  let active = 0;
   let minute = 0;
   let count = 0;
   let notified = false;
@@ -52,6 +54,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
   const newerReset = (a, b) => b.time > a.time || (b.time === a.time && b.id && (!a.id || b.id > a.id)) ? b : a;
 
   return async (site, msg) => {
+    if (turns.stopping) return;
     const now = Date.now();
     for (const [id, time] of seen) if (now-time > 600000) seen.delete(id);
     if (seen.has(msg.id)) return;
@@ -60,7 +63,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
       count = 0;
       notified = false;
     }
-    const limited = active >= 4 || count >= 30;
+    const limited = turns.active >= 4 || count >= 30;
     if (limited && notified) return;
     seen.set(msg.id, now);
     if (limited) {
@@ -68,10 +71,12 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
       if (await site.isTrialDM(msg)) await site.post(msg, 'The private trial is busy. Please try again shortly.');
       return;
     }
-    active++;
+    turns.active++;
     const perfStart = performance.now();
     const {reset, invalidReset, question, tool} = parseQuestion(msg.text);
     const budget = tool ? turnBudget(toolMs) : undefined;
+    const deadline = AbortSignal.timeout(turnMs);
+    const signal = budget?.signal ?? deadline;
     const turnId = randomUUID();
     let clearEyes;
     let turnMeta;
@@ -92,7 +97,8 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
         await site.post(msg, 'Use "reset main" or "reset kb".');
         return;
       }
-      if (tool) clearEyes = progressReaction(site, msg, eyesMs-(Date.now()-now), {turnId, startedAt: perfStart});
+      clearEyes = progressReaction(site, msg, {verify: () => site.isTrialDM(msg), eyesMs, clockMs, turnId,
+        startedAt: perfStart, label: 'factbot private reaction', turns});
       const hasFiles = Boolean(msg.files?.length);
       const emptyPrompt = 'Send a question, or use "reset main" or "reset kb".';
       let reply;
@@ -102,7 +108,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
         const turn = {turnId, mode: resetState.mode, ...(tool ? {tool: true} : {}), inThread: Boolean(msg.root)};
         turnMeta = turn;
         let aborted = false;
-        await privateTurn.run(turn, async () => {
+        await turnDeadline.run(deadline, () => privateTurn.run(turn, async () => {
           let channelPostsRaw = [];
           let threadPostsRaw = [];
           let threadRootRaw;
@@ -114,7 +120,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
               const history = await site.trialHistory(msg, {
                 floorTime: resetFloor,
                 isReset: text => Boolean(parseQuestion(text).reset),
-                signal: budget?.signal,
+                signal,
               });
               if (!history || !await site.isTrialDM(msg, budget?.signal)) { aborted = true; turnOutcome = 'aborted'; return; }
               for (const p of [...history.recent, ...history.thread]) {
@@ -137,7 +143,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
           } else if (msg.root && site.trialThread) {
             try {
               budget?.check();
-              const history = await site.trialThread(msg, budget?.signal);
+              const history = await site.trialThread(msg, signal);
               if (!history || !await site.isTrialDM(msg, budget?.signal)) { aborted = true; turnOutcome = 'aborted'; return; }
               threadPostsRaw = [history.root, ...history.replies].filter(p =>
                 (!Number.isSafeInteger(p?.time) || p.time > activeReset.time) &&
@@ -155,7 +161,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
               linkedRaw = await site.linkedPosts(
                 [question, ...threadPostsRaw.slice().reverse().map(p => p.text)],
                 msg,
-                {signal: budget?.signal}
+                {signal}
               );
             } catch (err) {
               if (!budget?.signal.aborted) throw err;
@@ -175,7 +181,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
                 ...selectedThread.map(p => p.user),
                 ...linkedRaw.flatMap(p => [p.user, p.threadRoot?.user]),
               ];
-              userNames = await site.usernames(userIds, {signal: budget?.signal});
+              userNames = await site.usernames(userIds, {signal});
             } catch (err) {
               if (!budget?.signal.aborted) throw err;
             }
@@ -192,7 +198,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
               threadPosts: selectedThread,
               linkedPosts: linkedRaw,
               msg,
-              signal: budget?.signal,
+              signal,
             });
           } catch (err) {
             if (!budget?.signal.aborted) throw err;
@@ -260,9 +266,14 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
               turnOutcome = error.name === 'SourceReadError' ? 'source_budget_exceeded' : 'answer_error';
               reply = error.name === 'SourceReadError'
                 ? 'I couldn’t read the complete source documents. Try again, or send “reset main”.'
-                : 'I couldn’t get a complete answer from DeepSeek. Please try again.';
+                : incompleteReply;
             }
           }
+        })).catch(err => {
+          // A non-tool turn that runs out of time still gets one fallback reply.
+          if (tool || !deadline.aborted) throw err;
+          turnOutcome = 'answer_error';
+          reply = incompleteReply;
         });
         if (aborted) return;
       }
@@ -272,7 +283,7 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
       }
     } finally {
       budget?.close();
-      active--;
+      turns.active--;
       await clearEyes?.();
       if (tool && turnMeta) {
         const log = turnOutcome === 'ok' ? console.log : console.warn;

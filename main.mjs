@@ -2,11 +2,14 @@ import {readFileSync} from 'node:fs';
 import {responder,answer,createPublicAnswer,factbotComplete,privateTurn} from './answer.mjs';
 import {createKbLookup,loadCorpus} from './kb.mjs';
 import {privateResponder} from './private-trial.mjs';
+import {stopTurns} from './tool-mode.mjs';
 import {mattermost,rocket,factbot} from './chat.mjs';
 const {MM_TOKEN,MM_BOT_ID,MM_ORIGIN,ROCKET_ORIGIN,ROCKET_PASSWORD,AGENT_ROUTER_HOME,AGENT_ROUTER_HOME_KEY}=process.env;
 const rocky=process.argv[2]==='factbot';
 if (!AGENT_ROUTER_HOME || !AGENT_ROUTER_HOME_KEY) throw new Error('Missing router credentials');
 let publicGenerate=answer;
+// Factbot's public and private responders share one limit of four turns in flight.
+const turns={active:0,live:new Set()};
 let trial;
 if (rocky) {
   const {FACTBOT_CORPUS, FACTBOT_TRIAL_USER_ID, FACTBOT_TRIAL_CORPUS, FACTBOT_TRIAL_RESET_FLOOR}=process.env;
@@ -19,10 +22,10 @@ if (rocky) {
     if (!lookup) throw new Error('Missing KB corpus');
     const resetFloor=FACTBOT_TRIAL_RESET_FLOOR!==undefined ? Number(FACTBOT_TRIAL_RESET_FLOOR) : 0;
     if (!Number.isSafeInteger(resetFloor) || resetFloor<0) throw new Error('Invalid trial reset floor');
-    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer,lookup,{resetFloor})};
+    trial={userId:FACTBOT_TRIAL_USER_ID,respond:privateResponder(answer,lookup,{resetFloor,turns})};
   }
 }
-const respond=responder(publicGenerate,rocky?'factbot':'osaidbot');
+const respond=responder(publicGenerate,rocky?'factbot':'osaidbot',{turns});
 
 let retry=5000;
 function reconnect(site) {
@@ -90,6 +93,8 @@ async function watchMentions(site) {
   }
 }
 if (rocky) {
+  // Remove progress reactions before exiting so a restart never strands them.
+  for (const sig of ['SIGTERM','SIGINT']) process.once(sig,()=>stopTurns(turns).finally(()=>process.exit(0)));
   const password=readFileSync(process.env.CREDENTIALS_DIRECTORY+'/password','utf8');
   const mmOpts={
     ...(process.env.FACTBOT_MM_ORIGIN!==undefined ? {origin:process.env.FACTBOT_MM_ORIGIN} : {}),

@@ -2,6 +2,8 @@
 
 Factbot answers questions in all public channels of the OSAI team on [Rocky Linux Mattermost](https://chat.rockylinux.org). Mention `@factbot` in a new post for a public channel reply or in a thread for a reply in that thread. Mention it again to follow up. Factbot automatically joins public OSAI channels on connect and when new ones are created. It handles new posts in public OSAI channels and ignores private channels, DMs, other teams, edits, its own posts, webhook and bot posts, and mentions confined to blockquotes or code.
 
+If an answer takes longer than five seconds, Factbot adds 👀 to the mention, and after 30 seconds 🕒. It removes both when it replies or gives up. Each mention has up to five minutes to produce an answer, including any retry.
+
 ## Data and limits
 
 Each question starts a fresh request to OpenRouter’s DeepSeek Flash model (`deepseek/deepseek-v4.1-flash-1214`). OpenRouter and its model provider receive the question (up to 6,000 characters), the current UTC timestamp, and earlier public text from the same channel.
@@ -14,7 +16,7 @@ Factbot uses Mattermost account IDs locally for access checks and speaker attrib
 
 Factbot enables private reasoning and asks for a final answer within 550 characters. The first attempt allows 8,192 tokens including reasoning. Only a token-limit retry doubles this budget. The model can make up to six [web search](https://openrouter.ai/tool/web-search/) and [page fetch](https://openrouter.ai/tool/web-fetch/) calls combined per attempt. Factbot retries once after a blank reply, a pending tool call, or a reply cut short by the token limit. A retry can incur the cost of a second OpenRouter request and its tool calls. External providers may receive model-generated queries or URLs based on the public conversation. Tool costs count toward OpenRouter usage.
 
-All public OSAI channels share a daily OpenRouter spending limit and a rate limit of four simultaneous requests, 30 per minute overall, and one per sender per five seconds. Factbot skips mentions over those rate limits and relies on live WebSocket events.
+Each mention is handled on its own, including several from one person or in one channel. All public OSAI channels share a daily OpenRouter spending limit, at most four requests in progress at once, and 30 per minute overall. Factbot skips mentions over those limits and relies on live WebSocket events.
 
 ## Deployment
 
@@ -24,6 +26,7 @@ Factbot requires Node.js 24+ and has no npm dependencies.
 2. Install a release from clean `origin/main` under `/opt/factbot`. Set `MM_USER_ID`, `AGENT_ROUTER_HOME`, and the dedicated consumer’s `AGENT_ROUTER_HOME_KEY` in `/etc/factbot.env`. Store the Mattermost password verbatim without a trailing newline in `/etc/factbot.password` and a dedicated OpenRouter key with a daily spending limit in `/etc/factbot.openrouter`. Keep all three files root-owned with mode `0600`. The service loads the password and key through systemd credentials and keeps Mattermost session tokens in memory. It reports usage to agent-router and uses the dedicated OpenRouter key only.
 3. Install [factbot.service](factbot.service) in `/etc/systemd/system`. Run `systemctl daemon-reload` and `systemctl enable --now factbot`. The service uses `chat.rockylinux.org` for REST and `ws.chat.rockylinux.org` for WebSocket events. Check the journal for `mattermost connected` and `factbot public sync`, which follow verification of identity and OSAI team membership. Send a mention and a threaded follow-up to verify replies.
 4. After rotating credentials, restart the service. Invalid login credentials stop automatic retries. To stop the service, run `systemctl disable --now factbot`. Keep it disabled if rolling back to a release without dedicated OpenRouter key support.
+5. To rerun a public mention without posting anything, run `node scripts/replay.mjs <permalink>` with the service’s environment and credentials.
 
 ## License and attribution
 

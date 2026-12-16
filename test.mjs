@@ -2,7 +2,8 @@ import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {answer,answerPublic,createPublicAnswer,factbotComplete,privateTurn,responder} from './answer.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
+import {answer,answerPublic,createPublicAnswer,factbotComplete,incompleteReply,privateTurn,responder} from './answer.mjs';
 import {privateResponder} from './private-trial.mjs';
 import {createKbLookup} from './kb.mjs';
 import {extractMattermostPostIds,mattermost,rocket,factbot} from './chat.mjs';
@@ -208,10 +209,15 @@ test('factbot auto-joins and serves all public OSAI channels with separate histo
     [deleted,{id:deleted,team_id:'team',type:'O',name:'old',delete_at:9}],
   ]);
   let expired=false, logins=0, reads=0, teamValid=true, rateLimitedOnce=true;
-  t.mock.method(globalThis,'fetch',async(url,{headers,body,redirect})=>{
+  const reactions=[];
+  t.mock.method(globalThis,'fetch',async(url,{headers,body,redirect,method})=>{
     assert.equal(redirect,'error');
     assert.ok(url.startsWith(base));
     const path=url.slice(base.length);
+    if (/^reactions$|\/reactions\//.test(path)) {
+      reactions.push([method,path,body && JSON.parse(body)]);
+      return Response.json({});
+    }
     if (path==='users/login') {
       assert.deepEqual(JSON.parse(body),{login_id:'factbot',password:'fixture'});
       expired=false;
@@ -298,7 +304,6 @@ test('factbot auto-joins and serves all public OSAI channels with separate histo
   await send({...labPing,message:'unmentioned'});
   await send({...labPing,edit_at:1});
   await send(labPing,'P');
-  await send({...labPing,user_id:'third'});
   await send(labPing);
   await send(post('local-top','@factbot local ai?',{user_id:'fifth',channel_id:localAi}));
   await send(post('created-top','@factbot new channel?',{user_id:'sixth',channel_id:created}));
@@ -316,6 +321,132 @@ test('factbot auto-joins and serves all public OSAI channels with separate histo
     {channel_id:localAi,message:'yes'},
     {channel_id:created,message:'yes'},
   ]);
+  const target={id:'t'.repeat(26)};
+  await site.react(target,'eyes',true);
+  await site.react(target,'clock3',false);
+  for (const [m,emoji] of [[{id:'bad-id'},'eyes'],[target,'clock'],[target,'thumbsup'],[undefined,'eyes']])
+    assert.equal(await site.react(m,emoji,true),false);
+  site.me=undefined; // Reconnecting: no new reactions, but removal still works.
+  assert.equal(await site.react(target,'eyes',true),false);
+  await site.react(target,'eyes',false);
+  assert.deepEqual(reactions,[
+    ['POST','reactions',{user_id:id,post_id:target.id,emoji_name:'eyes'}],
+    ['DELETE',`users/${id}/posts/${target.id}/reactions/clock3`,undefined],
+    ['DELETE',`users/${id}/posts/${target.id}/reactions/eyes`,undefined],
+  ]);
+});
+
+const fakeSite=events=>({
+  name:'rocky',me:'bot',isPublic:async()=>true,recent:async()=>[],thread:async()=>[],
+  react:async(m,emoji,add)=>{ events.push(`${add?'add':'remove'} ${emoji}`); },
+  post:async(m,text)=>{ events.push('post '+text); },
+});
+
+test('public progress lifecycle: eyes then clock while slow, removed after the reply on every path',async t=>{
+  const rows=[];
+  for (const level of ['log','warn','error']) t.mock.method(console,level,(label,row)=>{
+    if (label==='factbot public reaction') rows.push(JSON.parse(row));
+  });
+  let generate;
+  const onPost=responder((...args)=>generate(...args),'factbot',{eyesMs:5,clockMs:15});
+  const ping=id=>({id,user:'asker',room:'web',text:'@factbot why?',time:1});
+  const removals=['remove clock3','remove eyes'];
+  const sorted=events=>[...events.slice(0,3),...events.slice(3).sort()];
+
+  const events=[];
+  generate=async()=>{ await delay(40); return 'answer'; };
+  await onPost(fakeSite(events),ping('slow'));
+  assert.deepEqual(sorted(events),['add eyes','add clock3','post answer',...removals]);
+  assert.deepEqual(rows.map(r=>[r.emoji,r.action]).slice(0,2),[['eyes','added'],['clock3','added']]);
+  assert.ok(rows.every(r=>/^[a-f0-9-]{36}$/.test(r.turnId)));
+
+  events.length=0;
+  generate=async()=>{ await delay(40); throw new Error('boom'); };
+  await onPost(fakeSite(events),ping('failed'));
+  assert.deepEqual(sorted(events),['add eyes','add clock3','post '+incompleteReply,...removals]);
+
+  events.length=0;
+  generate=async()=>{ await delay(40); return 'answer'; };
+  const broken={...fakeSite(events),post:async()=>{ events.push('post failed'); throw new Error('HTTP 500'); }};
+  await assert.rejects(onPost(broken,ping('post-throws')),/HTTP 500/);
+  assert.deepEqual(sorted(events),['add eyes','add clock3','post failed',...removals]);
+
+  events.length=0;
+  generate=async()=>'fast';
+  await onPost(fakeSite(events),ping('fast'));
+  await delay(20);
+  assert.deepEqual(events,['post fast']);
+});
+
+test('four independent pings from one person run together; a fifth turn anywhere is busy until a slot frees',async t=>{
+  const skipped=[];
+  t.mock.method(console,'warn',(label,row)=>{ if (label==='factbot public skipped') skipped.push(JSON.parse(row)); });
+  t.mock.method(console,'log',()=>{});
+  const turns={active:0,live:new Set()};
+  const gate=Promise.withResolvers();
+  let started=0;
+  const onPost=responder(async question=>{ started++; await gate.promise; return 'answer '+question; },'factbot',{turns});
+  const dmPosts=[];
+  const dm=privateResponder(async()=>'dm answer',async()=>[],{turns});
+  const posts=[];
+  const site={...fakeSite([]),react:undefined,post:async(m,text)=>posts.push([m.room,text])};
+  const ping=(id,room)=>({id,user:'same',room,text:'@factbot q'+id,time:1});
+  const pending=[1,2,3,4].map(n=>onPost(site,ping(n,n%2 ? 'web' : 'lab')));
+  await delay(5);
+  assert.equal(started,4);
+  assert.equal(turns.active,4);
+  await onPost(site,ping(5,'web'));
+  assert.deepEqual(skipped,[{reason:'busy'}]);
+  await dm({isTrialDM:async()=>true,post:async(_,text)=>dmPosts.push(text)},{id:'dm1',user:'owner',text:'hi',time:1});
+  assert.deepEqual(dmPosts,['The private trial is busy. Please try again shortly.']);
+  gate.resolve();
+  await Promise.all(pending);
+  assert.deepEqual(posts.sort(),[['lab','answer q2'],['lab','answer q4'],['web','answer q1'],['web','answer q3']]);
+  assert.equal(turns.active,0);
+  await onPost(site,ping(6,'web'));
+  assert.deepEqual(posts.at(-1),['web','answer q6']);
+});
+
+test('turn deadline aborts a hanging OpenRouter request, still reports usage, and starts no request after expiry',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/factbot-deadline-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  writeFileSync(dir+'/openrouter','fixture');
+  t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir,AGENT_ROUTER_HOME:'https://router.invalid'});
+  const rows=[];
+  for (const level of ['log','warn','error']) t.mock.method(console,level,(label,row)=>{
+    if (label.startsWith('factbot public')) rows.push({label,...JSON.parse(row)});
+  });
+  const usage=[], requests=[];
+  let replies;
+  t.mock.method(globalThis,'fetch',async(url,{body,signal})=>{
+    if (url==='https://router.invalid/used') { usage.push(JSON.parse(body)); return Response.json({}); }
+    requests.push(JSON.parse(body));
+    const next=replies.shift();
+    if (next==='hang') return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+    if (next==='late') await delay(60); // Ignores the abort; the result arrives after the deadline.
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'  '}}]});
+  });
+  const onPost=responder(answerPublic,'factbot',{turnMs:30});
+  const cases=[
+    [['hang'],['timeout']],
+    [['blank','hang'],['blank','timeout']],
+    [['late'],['blank']],
+  ];
+  for (const [index,[script,outcomes]] of cases.entries()) {
+    rows.length=usage.length=requests.length=0;
+    replies=[...script];
+    const events=[];
+    await onPost({...fakeSite(events),react:undefined},{id:'deadline'+index,user:'u',room:'web',text:'@factbot slow?',time:1});
+    assert.equal(requests.length,script.length);
+    assert.deepEqual(usage.map(u=>u.ok),script.map(()=>false));
+    const completions=rows.filter(r=>r.label==='factbot public completion');
+    assert.deepEqual(completions.map(r=>r.outcome),outcomes);
+    assert.ok(completions.every(r=>Number.isInteger(r.elapsedMs)));
+    const [failed]=rows.filter(r=>r.label==='factbot public answer failed');
+    assert.deepEqual([failed.outcome,failed.reason],['generation','timeout']);
+    assert.ok(failed.elapsedMs>=30 && failed.elapsedMs<1000);
+    assert.deepEqual(events,['post '+incompleteReply]);
+  }
 });
 
 test('public Factbot recovers once, bills each attempt and posts only the complete answer',async t=>{

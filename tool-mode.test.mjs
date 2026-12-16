@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {answer, factbotComplete, privateTurn} from './answer.mjs';
 import {createKbLookup} from './kb.mjs';
 import {privateResponder, parseQuestion} from './private-trial.mjs';
-import {progressReaction, runPython, toolInstruction, toolReply, turnBudget} from './tool-mode.mjs';
+import {progressReaction, runPython, stopTurns, toolInstruction, toolReply, turnBudget} from './tool-mode.mjs';
 
 const call={id:'python_1', type:'function', function:{
   name:'run_python', arguments:JSON.stringify({code:'print(42)'})
@@ -16,38 +16,81 @@ const call={id:'python_1', type:'function', function:{
 const calls={finish_reason:'tool_calls', message:{tool_calls:[call]}};
 const stop={finish_reason:'stop', message:{content:'Timed out.'}};
 
-test('a late reaction POST is removed after delivery, while fast or unverified turns leave no reaction', async () => {
-  const events=[];
-  const started=Promise.withResolvers(), added=Promise.withResolvers();
-  let verified=true, deletes=0;
-  const site={
-    isTrialDM:async()=>verified,
-    trialEyes:async (msg, add)=>{
-      assert.equal(msg.id, 'trigger');
-      if (add) {
-        started.resolve();
-        await added.promise;
-      }
-      if (!add && ++deletes === 1) throw new Error('HTTP 503');
-      events.push(add?'add':'remove');
-    }
-  };
+test('progress reactions add eyes then clock, are always removed, and stop at shutdown', async t => {
+  const rows=[];
+  for (const level of ['log','warn']) t.mock.method(console,level,(label,row)=>rows.push({label,...JSON.parse(row)}));
+  const calls=[];
   const msg={id:'trigger'};
-  await progressReaction(site,msg,0)();
-  assert.deepEqual(events,[]);
-  const close=progressReaction(site,msg,0);
-  await started.promise;
-  events.push('delivered');
-  const cleanup=close();
-  added.resolve();
-  await cleanup;
-  assert.equal(deletes,2);
-  assert.deepEqual(events,['delivered','add','remove']);
-  verified=false;
-  const unverified=progressReaction(site,msg,0);
+  const fake=handler=>({react:async (m, emoji, add)=>{
+    assert.equal(m, msg);
+    calls.push([emoji, add]);
+    return handler?.(emoji, add);
+  }});
+  const start=(site, options)=>progressReaction(site, msg, {
+    verify:async()=>true, eyesMs:0, clockMs:1000, turnId:'turn', label:'test reaction', ...options,
+  });
+
+  // A fast turn makes no calls.
+  await start(fake(), {eyesMs:50, clockMs:50})();
+  assert.deepEqual(calls, []);
+
+  // An eyes POST still in flight when cleanup starts is awaited, then removed; a 503 DELETE is retried once.
+  const posting=Promise.withResolvers(), release=Promise.withResolvers();
+  let deletes=0;
+  const slow=start(fake(async (_, add)=>{
+    if (add) { posting.resolve(); await release.promise; }
+    else if (++deletes===1) throw new Error('HTTP 503');
+  }));
+  await posting.promise;
+  const cleaning=slow();
+  calls.push('cleanup');
+  release.resolve();
+  await cleaning;
+  await slow();
+  assert.deepEqual(calls, [['eyes',true],'cleanup',['eyes',false],['eyes',false]]);
+  assert.deepEqual(slow.state, {added:true, clockAdded:false});
+
+  // Clock follows eyes; a DELETE answered 404 counts as removed.
+  calls.length=rows.length=0;
+  const both=start(fake((emoji, add)=>{ if (!add && emoji==='clock3') throw new Error('HTTP 404'); }), {clockMs:10});
+  await delay(30);
+  await both();
+  assert.deepEqual(calls.slice(0,2), [['eyes',true],['clock3',true]]);
+  assert.deepEqual(calls.slice(2).sort(), [['clock3',false],['eyes',false]]);
+  assert.deepEqual(rows.map(r=>[r.label,r.emoji,r.action]).sort(), [
+    ['test reaction','clock3','added'],['test reaction','clock3','removed'],
+    ['test reaction','eyes','added'],['test reaction','eyes','removed'],
+  ]);
+  assert.ok(rows.every(r=>r.turnId==='turn' && Number.isInteger(r.elapsedMs)));
+
+  // Failed or refused verification, and an adapter refusal, add nothing.
+  calls.length=rows.length=0;
+  for (const verify of [async()=>false, async()=>{ throw new Error('HTTP 502'); }]) {
+    const unverified=start(fake(), {verify});
+    await delay(5);
+    await unverified();
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(rows.map(r=>[r.action,r.error]), [['verify_failed','HTTP 502']]);
+  const refused=start(fake(()=>false));
   await delay(5);
-  await unverified();
-  assert.deepEqual(events,['delivered','add','remove']);
+  await refused();
+  assert.deepEqual(calls, [['eyes',true]]);
+
+  // Shutdown removes outstanding reactions, including an add whose POST failed; later turns add none.
+  calls.length=0;
+  const turns={active:0, live:new Set()};
+  const live=start(fake((emoji, add)=>{ if (add) throw new Error('HTTP 500'); }), {turns});
+  await delay(5);
+  assert.equal(turns.live.size, 1);
+  await stopTurns(turns, 100);
+  assert.deepEqual(calls, [['eyes',true],['eyes',false]]);
+  assert.equal(turns.live.size, 0);
+  const late=start(fake(), {turns});
+  await delay(5);
+  await late();
+  await live();
+  assert.deepEqual(calls, [['eyes',true],['eyes',false]]);
 });
 
 test('tool mode is standalone, uses active branch sources and is never inherited from a root', async () => {
@@ -316,17 +359,14 @@ test('tool mode logs start, completions, exact Python code and output, HTTP targ
   const site={
     me:'bot',
     isTrialDM:async()=>true,
-    trialEyes:async()=>{},
+    react:async()=>{},
     post:async(_,text)=>replies.push(text),
   };
-  const respond=privateResponder(
-    answer,
-    createKbLookup(corpus,factbotComplete,()=>privateTurn.getStore()),
-    {eyesMs:1, toolMs:5000}
-  );
+  const lookup=createKbLookup(corpus,factbotComplete,()=>privateTurn.getStore());
+  const respond=privateResponder(answer,lookup,{eyesMs:1, toolMs:5000});
   // Point SOCKET-less unavailable worker on first turn to verify unavailable Python logging + eyes + completions + follow-up DM completion.
   await respond(site,{id:'m1',user:'owner',room:'dm',time:10,text:'tool sleep 8s and print random'});
-  await respond(site,{id:'m2',user:'owner',room:'dm',time:20,text:'SECRET-FOLLOWUP-QUESTION'});
+  await privateResponder(answer,lookup)(site,{id:'m2',user:'owner',room:'dm',time:20,text:'SECRET-FOLLOWUP-QUESTION'});
   assert.deepEqual(replies,['Result was 99.','SECRET-FOLLOWUP-REPLY']);
 
   const labels=records.map(r=>r.label);
@@ -334,13 +374,13 @@ test('tool mode logs start, completions, exact Python code and output, HTTP targ
     'factbot private kb',
     'factbot private context',
     'factbot tool start',
-    'factbot tool eyes',
+    'factbot private reaction',
     'factbot tool completion',
     'factbot tool python',
     'factbot tool python',
     'factbot tool completion',
     'factbot tool done',
-    'factbot tool eyes',
+    'factbot private reaction',
     'factbot tool turn',
     'factbot private kb',
     'factbot private context',
@@ -371,6 +411,11 @@ test('tool mode logs start, completions, exact Python code and output, HTTP targ
   assert.equal(turnRec.turnId,start.turnId);
   assert.equal(turnRec.eyesAdded,true);
   assert.equal(turnRec.delivered,true);
+  assert.deepEqual(records.filter(r=>r.label==='factbot private reaction').map(r=>[r.turnId,r.emoji,r.action]),
+    [[start.turnId,'eyes','added'],[start.turnId,'eyes','removed']]);
+  const defaultBudget=turnBudget();
+  defaultBudget.close();
+  assert.equal(Number((defaultBudget.end-process.hrtime.bigint())/1_000_000_000n),289);
   assert.equal(dmComp.attempt,1);
   assert.equal(dmComp.outputTokens,16);
 
