@@ -24,9 +24,9 @@ test('only the configured Rocky D pair can reach lookup, reset, or reply', async
     if (q==='fail') throw new Error('test secret');
     return q==='unrelated' ? [] : selected;
   });
-  assert.throws(()=>factbot('fixture',bot,web,general,offTopic,{userId:bot,respond}),/configuration/);
-  const rocky=factbot('fixture',bot,web,general,offTopic,{userId:user,respond});
-  const disabled=factbot('fixture',bot,web,general,offTopic);
+  assert.throws(()=>factbot('fixture',bot,{userId:bot,respond}),/configuration/);
+  const rocky=factbot('fixture',bot,{userId:user,respond},{joinDelayMs:0});
+  const disabled=factbot('fixture',bot,undefined,{joinDelayMs:0});
   const another=mattermost('fixture','https://mm.osaid.io');
   t.mock.method(globalThis,'fetch',async (url, opts)=>{
     const parsed=new URL(url);
@@ -34,10 +34,8 @@ test('only the configured Rocky D pair can reach lookup, reset, or reply', async
     if (path==='users/login') return Response.json({id:bot},{headers:{Token:'session'}});
     if (path==='users/me') return Response.json({id:bot,username:'factbot',roles:'system_user'});
     if (path==='teams/name/osai') return Response.json({id:'team'});
-    if (path==='teams/team/channels/name/web') return Response.json({id:web,team_id:'team',type:'O'});
-    if (path==='teams/team/channels/name/town-square') return Response.json({id:general,team_id:'team',type:'O'});
-    if (path==='teams/team/channels/name/off-topic') return Response.json({id:offTopic,team_id:'team',type:'O'});
-    if ([web,general,offTopic].some(id=>path==='channels/'+id+'/members/me')) return Response.json({user_id:bot});
+    if (path===`users/${bot}/teams/team/channels`) return Response.json([{id:web,team_id:'team',type:'O',delete_at:0}]);
+    if (path==='teams/team/channels') return Response.json([{id:web,team_id:'team',type:'O',delete_at:0}]);
     if (path==='channels/'+dm) { reads++; return Response.json(channel); }
     if (path==='channels/'+dm+'/members') {
       assert.equal(parsed.search,'?page=0&per_page=3');
@@ -265,7 +263,7 @@ test('DM keeps channel and thread context like a channel, never crosses most rec
       async (q, ctx)=>{ lookups.push([q, ctx.channel.map(p=>p.text), ctx.thread.map(p=>p.text)]); return selected; },
       {resetFloor:floor}
     );
-    return factbot('fixture',bot,web,general,offTopic,{userId:user,respond});
+    return factbot('fixture',bot,{userId:user,respond},{joinDelayMs:0});
   };
 
   let postSeq=1;
@@ -292,11 +290,8 @@ test('DM keeps channel and thread context like a channel, never crosses most rec
     if (path==='users/login') return Response.json({id:bot},{headers:{Token:'session'}});
     if (path==='users/me') return Response.json({id:bot,username:'factbot',roles:'system_user'});
     if (path==='teams/name/osai') return Response.json({id:'team'});
-    if (path==='teams/team/channels/name/web') return Response.json({id:web,team_id:'team',type:'O'});
-    if (path==='teams/team/channels/name/town-square') return Response.json({id:general,team_id:'team',type:'O'});
-    if (path==='teams/team/channels/name/off-topic') return Response.json({id:offTopic,team_id:'team',type:'O'});
-    if ([web,general,offTopic].some(id=>path===`channels/${id}/members/me`))
-      return Response.json({user_id:bot});
+    if (path===`users/${bot}/teams/team/channels`) return Response.json([{id:web,team_id:'team',type:'O',delete_at:0}]);
+    if (path==='teams/team/channels') return Response.json([{id:web,team_id:'team',type:'O',delete_at:0}]);
     if (path===`channels/${room}`)
       return Response.json({id:room,type:'D',name:[user,bot].join('__'),team_id:'',delete_at:0});
     if (path===`channels/${room}/members`)

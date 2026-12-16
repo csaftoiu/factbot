@@ -231,7 +231,7 @@ test('public @factbot attaches all uploaded images (including image-only posts a
     };
 
     try {
-      const site = factbot('pw', BOT_ID, WEB_ID, GEN_ID, OFF_ID, undefined, {origin: 'http://127.0.0.1:28872'});
+      const site = factbot('pw', BOT_ID, undefined, {origin: 'http://127.0.0.1:28872', joinDelayMs: 0});
       await site.login();
       site.me = BOT_ID;
 
@@ -469,7 +469,7 @@ test('Factbot references earlier images across channel, image-only thread root, 
     };
 
     try {
-      const site = factbot('pw', BOT_ID, WEB_ID, GEN_ID, OFF_ID, undefined, {origin: 'http://127.0.0.1:28872'});
+      const site = factbot('pw', BOT_ID, undefined, {origin: 'http://127.0.0.1:28872', joinDelayMs: 0});
       await site.login();
       site.me = BOT_ID;
 
@@ -601,7 +601,7 @@ test('private trial DM supports image-only posts, hides pre-reset images across 
         async () => [],
         {toolMs: 30000, defaultMode: 'main'}
       );
-      const site = factbot('pw', BOT_ID, WEB_ID, GEN_ID, OFF_ID, {userId: USER_ID, respond: dmRespond}, {origin: 'http://127.0.0.1:28872'});
+      const site = factbot('pw', BOT_ID, {userId: USER_ID, respond: dmRespond}, {origin: 'http://127.0.0.1:28872', joinDelayMs: 0});
       await site.login();
       site.me = BOT_ID;
 

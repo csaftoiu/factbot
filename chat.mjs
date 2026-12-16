@@ -45,9 +45,8 @@ export function extractMattermostPostIds(texts, origin, team, {max = maxLinkedPo
   return ids;
 }
 
-export function factbot(password,userId,webId,generalId,offTopicId,trial,{origin='https://chat.rockylinux.org',wsUrl}={}) {
-  const channels=new Map([[webId,'web'],[generalId,'town-square'],[offTopicId,'off-topic']]);
-  if (!password || channels.size!==3 || ![userId,webId,generalId,offTopicId].every(id=>mmId.test(id)))
+export function factbot(password,userId,trial,{origin='https://chat.rockylinux.org',wsUrl,joinDelayMs=250}={}) {
+  if (!password || !mmId.test(userId) || !Number.isFinite(joinDelayMs) || joinDelayMs<0)
     throw new Error('Invalid factbot configuration');
   if (trial && (!mmId.test(trial.userId) || trial.userId===userId || typeof trial.respond!=='function'))
     throw new Error('Invalid private trial configuration');
@@ -59,7 +58,7 @@ export function factbot(password,userId,webId,generalId,offTopicId,trial,{origin
   if (wsUrl!==undefined && wsUrl!==defaultWs) throw new Error('Invalid factbot websocket origin');
   const headers={};
   const api=client(origin,'/api/v4/',headers);
-  const site=mmAdapter(origin,headers,{userId,channels,trial});
+  const site=mmAdapter(origin,headers,{userId,trial,joinDelayMs});
   site.url=wsUrl ?? defaultWs;
   site.login=async()=>{
     if (headers.Authorization) {
@@ -126,6 +125,8 @@ function mmAdapter(origin,headers,scope) {
   const postValues = posts=>Array.isArray(posts) ? posts : Object.values(posts??{});
   const byTime = (a,b)=>a.create_at-b.create_at || a.id.localeCompare(b.id);
   let osaiTeamId;
+  let syncing=false;
+  const sleep=ms=>ms>0 ? new Promise(resolve=>setTimeout(resolve,ms)) : Promise.resolve();
   const userCache=new Map();
   const rememberUser=u=>{
     if (!u || !mmId.test(u.id) || typeof u.username!=='string' || !mmUsername.test(u.username)) return;
@@ -140,7 +141,49 @@ function mmAdapter(origin,headers,scope) {
     osaiTeamId=team.id;
     return osaiTeamId;
   }
-  return {
+  async function joinChannel(userId, channelId) {
+    try {
+      await api('channels/'+channelId+'/members',{user_id:userId});
+    } catch (err) {
+      if (err.message!=='HTTP 429') throw err;
+      await sleep(scope?.joinDelayMs>0 ? Math.max(scope.joinDelayMs,2000) : 0);
+      await api('channels/'+channelId+'/members',{user_id:userId});
+    }
+  }
+  async function syncPublicChannels(userId, teamId, myChannels) {
+    if (syncing) return;
+    syncing=true;
+    try {
+      const joined=new Set(myChannels.map(c=>c?.id).filter(Boolean));
+      const pub=[];
+      for (let page=0; page<20; page++) {
+        const batch=await api('teams/'+teamId+'/channels?per_page=200&page='+page);
+        if (!Array.isArray(batch) || !batch.length) break;
+        for (const c of batch) {
+          if (c && mmId.test(c.id) && c.type==='O' && !c.delete_at && c.team_id===teamId) pub.push(c);
+        }
+        if (batch.length<200) break;
+      }
+      const missing=pub.filter(c=>!joined.has(c.id));
+      let joinedCount=0, failedCount=0;
+      for (const c of missing) {
+        if (site.me!==userId) break;
+        try {
+          await joinChannel(userId,c.id);
+          joinedCount++;
+        } catch {
+          failedCount++;
+        }
+        if (scope.joinDelayMs>0) await sleep(scope.joinDelayMs);
+      }
+      console.log('factbot public sync',JSON.stringify({publicChannels:pub.length,joined:joinedCount,failed:failedCount}));
+    } catch (err) {
+      console.warn('factbot public sync failed',/^HTTP \d+$/.test(err.message)?err.message:err.name);
+    } finally {
+      syncing=false;
+    }
+  }
+  const site={
     name:'mattermost', url:origin.replace(/^http/,'ws')+'/api/v4/websocket',
     open(send) { this.me=undefined; send({seq:1,action:'authentication_challenge',data:{token:headers.Authorization.slice(7)}}); },
     async event(e,send,onPost,ready) {
@@ -148,20 +191,36 @@ function mmAdapter(origin,headers,scope) {
         if (e.status!=='OK') throw new Error('login');
         const user = await api('users/me');
         if (user.delete_at || user.roles!=='system_user') throw new Error('identity');
+        let myChannels;
         if (scope) {
           if (user.username!=='factbot' || user.id!==scope.userId || user.is_bot) throw new Error('identity');
           rememberUser(user);
           const team=await api('teams/name/osai');
+          if (!team || typeof team.id!=='string' || !team.id || team.delete_at ||
+              (team.name!==undefined && team.name!=='osai')) throw new Error('team');
           osaiTeamId=team.id;
-          await Promise.all([...scope.channels].map(async ([id,name])=>{
-            const room=await api('teams/'+team.id+'/channels/name/'+name);
-            const member=await api('channels/'+id+'/members/me');
-            if (room.id!==id || room.team_id!==team.id || room.type!=='O' || room.delete_at ||
-                member.user_id!==user.id) throw new Error('channel');
-          }));
+          myChannels=await api('users/'+user.id+'/teams/'+team.id+'/channels');
+          if (!Array.isArray(myChannels)) throw new Error('channel');
         } else if (user.username!=='osaidbot' || !user.is_bot) throw new Error('identity');
         this.me=user.id;
         ready();
+        if (scope) await syncPublicChannels(user.id,osaiTeamId,myChannels);
+      }
+      if (scope && this.me && (e.event==='channel_created' || e.event==='channel_converted')) {
+        const channelId=e.data?.channel_id;
+        if (mmId.test(channelId) && (!e.data?.team_id || !osaiTeamId || e.data.team_id===osaiTeamId)) {
+          try {
+            const teamId=await getOsaiTeamId();
+            const room=await api('channels/'+channelId);
+            if (room?.id===channelId && room.type==='O' && !room.delete_at && room.team_id===teamId) {
+              await joinChannel(this.me,channelId);
+              console.log('factbot public channel joined',JSON.stringify({channelId}));
+            }
+          } catch (err) {
+            console.warn('factbot public channel join failed',/^HTTP \d+$/.test(err.message)?err.message:err.name);
+          }
+        }
+        return;
       }
       if (scope?.trial && e.event==='posted' && this.me && e.data.channel_type==='D') {
         const p=JSON.parse(e.data.post);
@@ -173,7 +232,8 @@ function mmAdapter(origin,headers,scope) {
       }
       if (e.event==='posted' && this.me && e.data.channel_type==='O') {
         const p=JSON.parse(e.data.post);
-        if (scope && (!scope.channels.has(p.channel_id) || p.delete_at || p.edit_at)) return;
+        if (scope && (!mmId.test(p.channel_id) || (e.data.team_id && osaiTeamId && e.data.team_id!==osaiTeamId) ||
+            p.delete_at || p.edit_at)) return;
         if (!p.type && !p.props?.from_webhook && !p.props?.from_bot) await onPost(this,parse(p));
       }
     },
@@ -271,9 +331,14 @@ function mmAdapter(origin,headers,scope) {
       return {recent:collected.sort(byTime).map(parse),thread};
     },
     async isPublic(id) {
-      if (scope && !scope.channels.has(id)) return false;
+      if (scope && !mmId.test(id)) return false;
       const room=await api('channels/'+id);
-      return room.type==='O' && !room.delete_at;
+      if (!room || room.type!=='O' || room.delete_at) return false;
+      if (scope) {
+        const teamId=await getOsaiTeamId();
+        if (room.id!==id || room.team_id!==teamId) return false;
+      }
+      return true;
     },
     async recent(m) {
       const {posts}=await api('channels/'+m.room+'/posts?per_page=40&before='+m.id+'&collapsed_threads=true');
@@ -423,6 +488,7 @@ function mmAdapter(origin,headers,scope) {
       return api('posts',{channel_id:m.room,root_id,message});
     }
   };
+  return site;
 }
 
 export function rocket(password,origin='http://127.0.0.1:8874',token,botId) {

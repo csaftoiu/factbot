@@ -187,14 +187,27 @@ test('hosted Rocket binds provider, cookie and token to exact hops and renews on
   assert(site.needsLogin());
 });
 
-test('factbot uses only explicit public Web, General and Off-Topic mentions with separate histories',async t=>{
-  const id='u'.repeat(26), room='r'.repeat(26), general='g'.repeat(26), offTopic='o'.repeat(26), sent=[], questions=[];
+test('factbot auto-joins and serves all public OSAI channels with separate histories and blocks private or other-team rooms',async t=>{
+  const id='u'.repeat(26), room='r'.repeat(26), general='g'.repeat(26), lab='l'.repeat(26), localAi='a'.repeat(26);
+  const created='c'.repeat(26), priv='p'.repeat(26), otherTeam='x'.repeat(26), deleted='d'.repeat(26);
+  const sent=[], questions=[], joined=[];
   const base='https://chat.rockylinux.org/api/v4/';
-  assert.throws(()=>factbot('fixture',id,room,general,general),/configuration/);
-  const site=factbot('fixture',id,room,general,offTopic);
+  assert.throws(()=>factbot('fixture','bad-id'),/configuration/);
+  assert.throws(()=>factbot('fixture',id,undefined,{joinDelayMs:-1}),/configuration/);
+  const site=factbot('fixture',id,undefined,{joinDelayMs:0});
   assert.equal(site.url,'wss://ws.chat.rockylinux.org/api/v4/websocket');
-  const post=(id,message,extra={})=>({id,message,user_id:'visitor',create_at:4,channel_id:room,...extra});
-  let expired=false, logins=0, reads=0, offTopicType='O', offTopicMember=id;
+  const post=(pid,message,extra={})=>({id:pid,message,user_id:'visitor',create_at:4,channel_id:room,...extra});
+  const rooms=new Map([
+    [room,{id:room,team_id:'team',type:'O',name:'web',delete_at:0}],
+    [general,{id:general,team_id:'team',type:'O',name:'town-square',delete_at:0}],
+    [lab,{id:lab,team_id:'team',type:'O',name:'lab',delete_at:0}],
+    [localAi,{id:localAi,team_id:'team',type:'O',name:'local-ai',delete_at:0}],
+    [created,{id:created,team_id:'team',type:'O',name:'new-room',delete_at:0}],
+    [priv,{id:priv,team_id:'team',type:'P',name:'secret',delete_at:0}],
+    [otherTeam,{id:otherTeam,team_id:'other',type:'O',name:'rocky',delete_at:0}],
+    [deleted,{id:deleted,team_id:'team',type:'O',name:'old',delete_at:9}],
+  ]);
+  let expired=false, logins=0, reads=0, teamValid=true, rateLimitedOnce=true;
   t.mock.method(globalThis,'fetch',async(url,{headers,body,redirect})=>{
     assert.equal(redirect,'error');
     assert.ok(url.startsWith(base));
@@ -207,23 +220,36 @@ test('factbot uses only explicit public Web, General and Off-Topic mentions with
     assert.equal(headers.Authorization,'Bearer session'+logins);
     if (expired) return new Response(null,{status:401});
     if (path==='users/me') return Response.json({id,username:'factbot',roles:'system_user'});
-    if (path==='teams/name/osai') return Response.json({id:'team'});
-    if (path==='teams/team/channels/name/web') return Response.json({id:room,team_id:'team',type:'O'});
-    if (path==='teams/team/channels/name/town-square') return Response.json({id:general,team_id:'team',type:'O'});
-    if (path==='teams/team/channels/name/off-topic') return Response.json({id:offTopic,team_id:'team',type:offTopicType});
-    if (path==='channels/'+offTopic+'/members/me') return Response.json({user_id:offTopicMember});
-    if (path==='channels/'+offTopic) return Response.json({type:offTopicType});
-    if (path.startsWith('channels/'+offTopic+'/posts?')) return Response.json({posts:[
-      post('web','web only'),post('off-old','off-topic only',{channel_id:offTopic,create_at:1})]});
-    if (path==='posts/off-root/thread') return Response.json({posts:[
-      post('off-root','off-topic thread',{channel_id:offTopic,create_at:2}),
-      post('foreign','wrong room',{root_id:'off-root',create_at:3})]});
-    if (path==='channels/'+general+'/members/me') return Response.json({user_id:id});
-    if (path==='channels/'+general) return Response.json({type:'O'});
+    if (path==='teams/name/osai') return teamValid
+      ? Response.json({id:'team',name:'osai',delete_at:0})
+      : Response.json({id:'team',name:'osai',delete_at:1});
+    if (path==='users/'+id+'/teams/team/channels') return Response.json([rooms.get(room),rooms.get(general)]);
+    if (path==='teams/team/channels?per_page=200&page=0') return Response.json([
+      rooms.get(room),rooms.get(general),rooms.get(lab),rooms.get(localAi),
+      rooms.get(priv),rooms.get(otherTeam),rooms.get(deleted),
+    ]);
+    const joinMatch=path.match(/^channels\/([a-z0-9]{26})\/members$/);
+    if (joinMatch) {
+      assert.deepEqual(JSON.parse(body),{user_id:id});
+      if (joinMatch[1]===localAi && rateLimitedOnce) {
+        rateLimitedOnce=false;
+        return new Response(null,{status:429});
+      }
+      joined.push(joinMatch[1]);
+      return Response.json({channel_id:joinMatch[1],user_id:id});
+    }
+    const chanMatch=path.match(/^channels\/([a-z0-9]{26})$/);
+    if (chanMatch) return rooms.has(chanMatch[1]) ? Response.json(rooms.get(chanMatch[1])) : new Response(null,{status:404});
+    if (path.startsWith('channels/'+lab+'/posts?')) return Response.json({posts:[
+      post('web','web only'),post('lab-old','lab only',{channel_id:lab,create_at:1})]});
+    if (path==='posts/lab-root/thread') return Response.json({posts:[
+      post('lab-root','lab thread',{channel_id:lab,create_at:2}),
+      post('foreign','wrong room',{root_id:'lab-root',create_at:3})]});
+    if (path.startsWith('channels/'+localAi+'/posts?')) return Response.json({posts:[
+      post('local-old','local-ai only',{channel_id:localAi,create_at:1})]});
+    if (path.startsWith('channels/'+created+'/posts?')) return Response.json({posts:[]});
     if (path.startsWith('channels/'+general+'/posts?')) return Response.json({posts:[
       post('web','web only'),post('general','general only',{channel_id:general})]});
-    if (path==='channels/'+room+'/members/me') return Response.json({user_id:id});
-    if (path==='channels/'+room) return Response.json({type:'O'});
     if (path.startsWith('channels/'+room+'/posts?')) {
       reads++;
       return Response.json({posts:[post('old','channel '+reads,{create_at:1}),
@@ -245,41 +271,50 @@ test('factbot uses only explicit public Web, General and Off-Topic mentions with
   expired=true;
   await site.login();
   site.open(({data})=>assert.equal(data.token,'session2'));
-  offTopicType='P';
-  await assert.rejects(event({seq_reply:1,status:'OK'}),/channel/);
-  offTopicType='O';
-  offTopicMember='wrong user';
-  await assert.rejects(event({seq_reply:1,status:'OK'}),/channel/);
-  offTopicMember=id;
+  teamValid=false;
+  await assert.rejects(event({seq_reply:1,status:'OK'}),/team/);
+  teamValid=true;
   await event({seq_reply:1,status:'OK'});
-  const send=(p,channel_type='O')=>event({event:'posted',data:{post:JSON.stringify(p),channel_type}});
+  assert.deepEqual(joined,[lab,localAi]);
+  await event({event:'channel_created',data:{channel_id:priv,team_id:'team'}});
+  await event({event:'channel_created',data:{channel_id:otherTeam,team_id:'other'}});
+  await event({event:'channel_created',data:{channel_id:created,team_id:'team'}});
+  assert.deepEqual(joined,[lab,localAi,created]);
+  const send=(p,channel_type='O',extraData={})=>event({event:'posted',data:{post:JSON.stringify(p),channel_type,...extraData}});
   const ping=post('ping','@FACTBOT why?',{root_id:'root'});
   for(const text of ['hello','@osaidbot','> @factbot quoted','`@factbot`','@factbot-extra']) await send({...ping,message:text});
-  await send({...ping,channel_id:'other'});
+  await send({...ping,id:'bad-id-1',user_id:'blocked1',channel_id:'not-a-valid-id'});
+  await send({...ping,id:'priv-1',user_id:'blocked2',channel_id:priv});
+  await send({...ping,id:'other-1',user_id:'blocked3',channel_id:otherTeam},'O',{team_id:'other'});
+  await send({...ping,id:'other-2',user_id:'blocked4',channel_id:otherTeam});
+  await send({...ping,id:'del-1',user_id:'blocked5',channel_id:deleted});
   await send(ping,'P');
   await send({...ping,user_id:id});
   assert.equal(reads,0);
   await send(ping);
   await send(post('next','@factbot next?',{user_id:'another',root_id:''}));
   await send(post('new','@factbot here?',{user_id:'third',channel_id:general}));
-  const offPing=post('off-ping','@factbot off topic?',{user_id:'fourth',channel_id:offTopic,root_id:'off-root'});
-  await send({...offPing,message:'unmentioned'});
-  await send({...offPing,edit_at:1});
-  await send(offPing,'P');
-  await send({...offPing,user_id:'third'});
-  await send(offPing);
-  await send(post('off-top','@factbot top level?',{user_id:'fifth',channel_id:offTopic}));
+  const labPing=post('lab-ping','@factbot lab thread?',{user_id:'fourth',channel_id:lab,root_id:'lab-root'});
+  await send({...labPing,message:'unmentioned'});
+  await send({...labPing,edit_at:1});
+  await send(labPing,'P');
+  await send({...labPing,user_id:'third'});
+  await send(labPing);
+  await send(post('local-top','@factbot local ai?',{user_id:'fifth',channel_id:localAi}));
+  await send(post('created-top','@factbot new channel?',{user_id:'sixth',channel_id:created}));
   assert.deepEqual(questions.map(([q,thread,channel,handle])=>[q,thread.map(p=>[p.speaker,p.text]),channel.map(p=>p.text),handle]),
     [['why?',[['asker','original'],['@factbot','answer']],['channel 1'],'factbot'],['next?',[],['channel 2'],'factbot'],
      ['here?',[],['general only'],'factbot'],
-     ['off topic?',[['person 1','off-topic thread']],['off-topic only'],'factbot'],
-     ['top level?',[],['off-topic only'],'factbot']]);
+     ['lab thread?',[['person 1','lab thread']],['lab only'],'factbot'],
+     ['local ai?',[],['local-ai only'],'factbot'],
+     ['new channel?',[],[] ,'factbot']]);
   assert.deepEqual(sent,[
     {channel_id:room,root_id:'root',message:'yes'},
     {channel_id:room,message:'yes'},
     {channel_id:general,message:'yes'},
-    {channel_id:offTopic,root_id:'off-root',message:'yes'},
-    {channel_id:offTopic,message:'yes'}
+    {channel_id:lab,root_id:'lab-root',message:'yes'},
+    {channel_id:localAi,message:'yes'},
+    {channel_id:created,message:'yes'},
   ]);
 });
 
@@ -581,7 +616,7 @@ test('Mattermost corpus replays saved mentions with permalinks and @usernames wi
       return Response.json({});
     };
 
-    const site=factbot('fixture',botId,baseBySlug.get('web').id,baseBySlug.get('town-square').id,baseBySlug.get('off-topic').id);
+    const site=factbot('fixture',botId,undefined,{joinDelayMs:0});
     await site.login();
     site.me=botId;
     await responder(answerPublic,'factbot')(site,{
@@ -733,7 +768,7 @@ test('factbot resolves public OSAI permalinks safely into KB and answer context 
   }];
   const lookup=createKbLookup(corpus,factbotComplete,()=>privateTurn.getStore());
   const dmRespond=privateResponder(answer,lookup);
-  const site=factbot('fixture',bot,web,general,offTopic,{userId:asker,respond:dmRespond});
+  const site=factbot('fixture',bot,{userId:asker,respond:dmRespond},{joinDelayMs:0});
   await site.login();
   site.me=bot;
 
