@@ -1,6 +1,7 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
+import {MAX_IMAGE_ROUNDS, prepareTurnImages, selectHistoryPosts, viewImageTool} from './images.mjs';
 import {toolInstruction, toolReply, wrapReply} from './tool-mode.mjs';
 
 export const privateTurn = new AsyncLocalStorage();
@@ -262,35 +263,43 @@ export class SourceReadError extends Error {
   name='SourceReadError';
 }
 
-export function answerPublic(question, thread, channel, _handle, turnId, linkedPosts, asker) {
-  return answer(question,thread,channel,'factbot',undefined,undefined,{publicTurnId:turnId??randomUUID(),linkedPosts,asker});
+export function answerPublic(question, thread, channel, _handle, turnId, linkedPosts, asker, images) {
+  return answer(question,thread,channel,'factbot',undefined,undefined,{
+    publicTurnId:turnId??randomUUID(),linkedPosts,asker,...(images?{images}:{}),
+  });
 }
 
 export function createPublicAnswer(lookup) {
   if (!lookup) return answerPublic;
-  return async (question, thread, channel, _handle, turnId=randomUUID(), linkedPosts=[], asker) => {
+  return async (question, thread, channel, _handle, turnId=randomUUID(), linkedPosts=[], asker, images) => {
     try { readFactbotKey(); }
     catch { throw new FactbotAnswerError('credentials'); }
     const inThread=thread.length>0;
+    const kbQuestion=images?.buildQuestionText ? images.buildQuestionText(question) : question;
     let sources=[];
     try {
-      sources=await lookup(question,{thread,channel,linkedPosts,asker,turn:{turnId,scope:'public',inThread}});
+      sources=await lookup(kbQuestion,{
+        thread,channel,linkedPosts,asker,
+        ...(images?.kbImageParts?.length ? {imageParts:images.kbImageParts} : {}),
+        turn:{turnId,scope:'public',inThread},
+      });
     } catch {
       console.warn('factbot public kb',JSON.stringify({
         turnId,inThread,selectionOutcome:'error',selectedIds:[],selected:[],
       }));
     }
+    const opts={publicTurnId:turnId,linkedPosts,asker,...(images?{images}:{})};
     try {
-      return await answer(question,thread,channel,'factbot',sources,undefined,{publicTurnId:turnId,linkedPosts,asker});
+      return await answer(question,thread,channel,'factbot',sources,undefined,opts);
     } catch (error) {
       if (error instanceof SourceReadError)
-        return answer(question,thread,channel,'factbot',[],undefined,{publicTurnId:turnId,linkedPosts,asker});
+        return answer(question,thread,channel,'factbot',[],undefined,opts);
       throw error;
     }
   };
 }
 
-export async function answer(question, thread, channel, handle='osaidbot', sources, tool, {publicTurnId, linkedPosts=[], asker}={}) {
+export async function answer(question, thread, channel, handle='osaidbot', sources, tool, {publicTurnId, linkedPosts=[], asker, images}={}) {
   const fact=handle==='factbot';
   const now=new Date().toISOString();
   const date=fact ? now : now.slice(0,10);
@@ -316,24 +325,31 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
     : {max_tokens:512};
   const bg={...(asker?{asker}:{}),channel,thread,...(linked.length?{linkedPosts:linked}:{})};
   const allowedMentions=fact ? contextMentions(bg) : undefined;
-  const factbotMessages=(system, evidence)=>[
+  const userContent=fact && images?.buildUserContent ? images.buildUserContent(question) : question;
+  const textQuestion=fact && images?.buildQuestionText ? images.buildQuestionText(question) : question;
+  const factbotMessages=(system, evidence, finalUser=userContent)=>[
     {role:'system',content:system},
     {role:'user',content:JSON.stringify({date,background:bg,
       ...(context.length?{internalReferencePages:context}:{}),
       ...(evidence===undefined?{}:{completedPythonRuns:evidence})})},
-    {role:'user',content:question},
+    {role:'user',content:finalUser},
   ];
-  const messages=fact ? factbotMessages(tool?factbotPrompt+toolInstruction():factbotPrompt) : [
+  const systemPrompt=tool?factbotPrompt+toolInstruction():factbotPrompt;
+  const messages=fact ? factbotMessages(systemPrompt) : [
     {role:'system',content:legacyPrompt.replace('@factbot','@'+handle)},
     {role:'user',content:JSON.stringify({date,channel,thread,question})},
   ];
   const turn=privateTurn.getStore();
   if (fact && sources!==undefined) {
-    // UTF-8 bytes conservatively bound input tokens, leaving space in the model's 1M window.
-    const requestBytes=Buffer.byteLength(JSON.stringify(messages));
+    // UTF-8 bytes of text messages conservatively bound text input tokens (excluding base64 image payloads).
+    const requestBytes=Buffer.byteLength(JSON.stringify(factbotMessages(systemPrompt,undefined,textQuestion)));
     const budgetExceeded=Boolean(context.length && requestBytes > 900000);
     const log=budgetExceeded ? console.warn : console.log;
     const label=publicTurnId ? 'factbot public context' : 'factbot private context';
+    const imageMeta={
+      ...(images?.uploadedImageCount ? {uploadedImages:images.uploadedImageCount,uploadedImageBytes:images.uploadedImageBytes} : {}),
+      ...(images?.contextImageCount ? {contextImages:images.contextImageCount} : {}),
+    };
     log(label,JSON.stringify(publicTurnId ? {
       turnId:publicTurnId,
       inThread:thread.length>0,
@@ -343,6 +359,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
       sourceCount:context.length,
       requestBytes,
       budgetExceeded,
+      ...imageMeta,
     } : {
       turnId:turn?.turnId??null,
       mode:turn?.mode??'kb',
@@ -354,6 +371,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
       sourceCount:context.length,
       requestBytes,
       budgetExceeded,
+      ...imageMeta,
     }));
     if (budgetExceeded)
       throw new SourceReadError('Selected documents exceed the complete-read context budget');
@@ -375,16 +393,81 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
         ? ({result,status,elapsedMs,outcome})=>logDmCompletion(result,status,elapsedMs,
             {turnId:turn.turnId,mode:turn.mode??'kb',attempt},outcome)
         : undefined;
-    const completeFactbot=(max_tokens, attempt)=>completion(account_id,key,'answer',
-      {...options,max_tokens},factbotAnswerText,undefined,onAttempt(attempt));
-    try {
-      return format(await completeFactbot(packet.max_tokens,1));
-    } catch (error) {
-      if (!(error instanceof FactbotAnswerError) || !['blank','pending_tools','length'].includes(error.outcome))
-        throw error;
-      const maxTokens=error.outcome==='length' ? packet.max_tokens*2 : packet.max_tokens;
-      return format(await completeFactbot(maxTokens,2));
+
+    if (!images?.resolver?.hasUnloaded()) {
+      const completeFactbot=(max_tokens, attempt)=>completion(account_id,key,'answer',
+        {...options,max_tokens},factbotAnswerText,undefined,onAttempt(attempt));
+      try {
+        return format(await completeFactbot(packet.max_tokens,1));
+      } catch (error) {
+        if (!(error instanceof FactbotAnswerError) || !['blank','pending_tools','length'].includes(error.outcome))
+          throw error;
+        const maxTokens=error.outcome==='length' ? packet.max_tokens*2 : packet.max_tokens;
+        return format(await completeFactbot(maxTokens,2));
+      }
     }
+
+    const loopMessages=[...messages];
+    let webLeft=web.max_tool_calls;
+    let attempt=0;
+    let retried=false;
+    const parseStep=allowView=>(choice,usage,result)=>{
+      if (allowView && (choice?.finish_reason==='tool_calls' || choice?.finish_reason==='stop') &&
+          Array.isArray(choice.message?.tool_calls) &&
+          choice.message.tool_calls.some(c=>c?.function?.name==='view_image')) {
+        return {
+          kind:'view_image',
+          choice,
+          usedWeb:usage?.server_tool_use_details?.tool_calls_requested ?? 0,
+        };
+      }
+      return {kind:'final',text:factbotAnswerText(choice,usage,result)};
+    };
+    for (let round=0; round<=MAX_IMAGE_ROUNDS; round++) {
+      const canView=round<MAX_IMAGE_ROUNDS && images.resolver.hasUnloaded();
+      const tools=[...(webLeft>0 ? web.tools : []), ...(canView ? [viewImageTool] : [])];
+      const stepOptions={
+        ...packet,
+        ...(tools.length ? {tools} : {}),
+        ...(webLeft>0 ? {max_tool_calls:webLeft} : {}),
+        messages:loopMessages,
+      };
+      let step;
+      try {
+        step=await completion(account_id,key,'answer',stepOptions,parseStep(canView),undefined,onAttempt(++attempt));
+      } catch (error) {
+        if (retried || !(error instanceof FactbotAnswerError) || !['blank','pending_tools','length'].includes(error.outcome))
+          throw error;
+        retried=true;
+        const maxTokens=error.outcome==='length' ? packet.max_tokens*2 : packet.max_tokens;
+        const allowViewRetry=canView && error.outcome!=='pending_tools';
+        const retryTools=[
+          ...(webLeft>0 ? web.tools : []),
+          ...(allowViewRetry ? [viewImageTool] : []),
+        ];
+        step=await completion(account_id,key,'answer',{
+          ...packet,
+          max_tokens:maxTokens,
+          ...(retryTools.length ? {tools:retryTools} : {}),
+          ...(webLeft>0 ? {max_tool_calls:webLeft} : {}),
+          messages:loopMessages,
+        },parseStep(allowViewRetry),undefined,onAttempt(++attempt));
+      }
+      if (step.kind==='final') return format(step.text);
+      if (Number.isSafeInteger(step.usedWeb) && step.usedWeb>=0)
+        webLeft=Math.max(0,webLeft-step.usedWeb);
+      const calls=step.choice.message.tool_calls;
+      loopMessages.push({role:'assistant',content:step.choice.message.content ?? null,tool_calls:calls});
+      for (const [idx,call] of calls.entries()) {
+        if (call?.function?.name==='view_image' && idx<4) {
+          const viewRes=await images.resolver.resolveToolCall(call.function.arguments);
+          loopMessages.push({role:'tool',tool_call_id:call.id,content:viewRes.content});
+        } else {
+          loopMessages.push({role:'tool',tool_call_id:call.id,content:'Unsupported or excess tool call.'});
+        }
+      }
+    }
+    throw new FactbotAnswerError('pending_tools');
   }
 
   const toolTurnId=turn?.turnId ?? tool.turnId ?? randomUUID();
@@ -415,7 +498,10 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   try {
     const content=tool.budget.signal.aborted
       ? await wrapReply(complete,wrapMessages)
-      : await toolReply({request:complete,messages,wrapMessages,web,budget:tool.budget,turnId:toolTurnId,stats:toolStats});
+      : await toolReply({
+          request:complete,messages,wrapMessages,web,budget:tool.budget,turnId:toolTurnId,stats:toolStats,
+          ...(images?.resolver ? {images:images.resolver} : {}),
+        });
     const reply=format(content);
     console.log('factbot tool done',JSON.stringify({
       turnId:toolTurnId, mode:toolMode, inThread:toolInThread, outcome:'ok',
@@ -433,7 +519,7 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   }
 }
 
-export function historyFormatter(bot, asker, userNames) {
+export function historyFormatter(bot, asker, userNames, notesForPost) {
   const speakers=new Map([[bot,'bot'],[asker,'asker']]);
   let others=0;
   function format(p, maxChars=1200) {
@@ -444,10 +530,13 @@ export function historyFormatter(bot, asker, userNames) {
       if (!speakers.has(p.user)) speakers.set(p.user,'person '+(++others));
       speaker=speakers.get(p.user);
     }
-    return {speaker,time:new Date(p.time).toISOString(),text:p.text.slice(0,maxChars)};
+    const base=(p.text??'').slice(0,maxChars);
+    const notes=notesForPost ? notesForPost(p) : '';
+    const text=notes ? (base ? `${base}\n${notes}` : notes) : base;
+    return {speaker,time:new Date(p.time).toISOString(),text};
   }
   const formatList=(posts,count,limit,root) => {
-    const first=root?.text ? [format(root)] : [];
+    const first=(root?.text || root?.files?.length) ? [format(root)] : [];
     const history=[];
     for (const p of posts.filter(p=>p!==root).slice(-count).reverse()) {
       const row=format(p);
@@ -457,6 +546,7 @@ export function historyFormatter(bot, asker, userNames) {
     }
     return [...first,...history.reverse()];
   };
+  formatList.selected=posts=>posts.map(p=>format(p));
   formatList.one=format;
   return formatList;
 }
@@ -473,7 +563,7 @@ export function formatLinkedPosts(format, posts=[]) {
 // Build a fresh, bounded view for each explicit mention.
 async function background(site,msg,question) {
   const [history,replies]=await Promise.all([site.recent(msg),msg.root?site.thread(msg):[]]);
-  const earlier=posts=>posts.filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && p.text)
+  const earlier=posts=>posts.filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && (p.text || p.files?.length))
     .sort((a,b)=>a.time-b.time);
   const threadPosts=earlier(replies).filter(p=>p.id===msg.root || p.root===msg.root);
   const channelPosts=earlier(history).filter(p=>!p.root && p.id!==msg.root);
@@ -481,16 +571,27 @@ async function background(site,msg,question) {
   const linkedRaw=site.linkedPosts
     ? await site.linkedPosts([question,...threadPosts.slice().reverse().map(p=>p.text)],msg)
     : [];
-  const userIds=[site.me,msg.user,...channelPosts.map(p=>p.user),...threadPosts.map(p=>p.user),
-    ...linkedRaw.flatMap(p=>[p.user,p.threadRoot?.user])];
-  const userNames=site.usernames ? await site.usernames(userIds) : undefined;
-  const format=historyFormatter(site.me,msg.user,userNames);
-  const thread=format(threadPosts,199,24000,root);
-  const channel=format(channelPosts,40,12000);
+  const selectedChannel=selectHistoryPosts(channelPosts,40,12000);
+  const selectedThread=selectHistoryPosts(threadPosts,199,24000,root);
+  const [userNames,turnImages]=await Promise.all([
+    site.usernames
+      ? site.usernames([site.me,msg.user,...selectedChannel.map(p=>p.user),...selectedThread.map(p=>p.user),
+          ...linkedRaw.flatMap(p=>[p.user,p.threadRoot?.user])])
+      : undefined,
+    prepareTurnImages(site,{
+      channelPosts:selectedChannel,
+      threadPosts:selectedThread,
+      linkedPosts:linkedRaw,
+      msg,
+    }),
+  ]);
+  const format=historyFormatter(site.me,msg.user,userNames,turnImages.notesForPost);
+  const channel=format.selected(selectedChannel);
+  const thread=format.selected(selectedThread);
   const linkedPosts=formatLinkedPosts(format,linkedRaw);
   const askerName=userNames?.get(msg.user);
   const asker=askerName ? '@'+askerName : undefined;
-  return [thread,channel,linkedPosts,asker];
+  return [thread,channel,linkedPosts,asker,turnImages];
 }
 
 export function responder(generate,handle='osaidbot') {
@@ -514,20 +615,27 @@ export function responder(generate,handle='osaidbot') {
     try {
       if (!await site.isPublic(msg.room)) return;
       const question = msg.text.replace(mention,'').trim();
+      const hasFiles = fact && Boolean(msg.files?.length);
+      const helpReply = `Mention @${handle} with a question. Your question and recent public ${fact?'channel and ':''}thread text go to DeepSeek Flash via OpenRouter.`;
       let reply;
-      if (!question) reply = `Mention @${handle} with a question. Your question and recent public ${fact?'channel and ':''}thread text go to DeepSeek Flash via OpenRouter.`;
+      if (!question && !hasFiles) reply = helpReply;
       else if (question.length>6000) reply = 'Please shorten the question to 6,000 characters.';
       else {
         const turnId=fact ? randomUUID() : null;
         let stage='history';
         try {
           if (fact) {
-            const [thread,channel,linkedPosts,asker]=await background(site,msg,question);
+            const [thread,channel,linkedPosts,asker,turnImages]=await background(site,msg,question);
             if (!await site.isPublic(msg.room)) return;
-            stage='generation';
-            reply=(linkedPosts.length || asker)
-              ? await generate(question,thread,channel,handle,turnId,linkedPosts,asker)
-              : await generate(question,thread,channel,handle,turnId);
+            if (!question && !turnImages.hasUploads) reply = helpReply;
+            else {
+              stage='generation';
+              reply=turnImages.hasAny
+                ? await generate(question,thread,channel,handle,turnId,linkedPosts,asker,turnImages.options)
+                : (linkedPosts.length || asker)
+                  ? await generate(question,thread,channel,handle,turnId,linkedPosts,asker)
+                  : await generate(question,thread,channel,handle,turnId);
+            }
           } else {
             const earlier = msg.root ? (await site.thread(msg))
               .filter(p=>p.room===msg.room && p.id!==msg.id && p.time<=msg.time && p.text)

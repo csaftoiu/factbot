@@ -72,7 +72,7 @@ export function createKbLookup(sources, complete, getTurn) {
   });
   const maxPick = Math.min(24, sources.length);
 
-  return async (question, {thread = [], channel = [], linkedPosts = [], asker, signal, turn: turnOverride} = {}) => {
+  return async (question, {thread = [], channel = [], linkedPosts = [], asker, imageParts, signal, turn: turnOverride} = {}) => {
     const turn = turnOverride ?? getTurn?.();
     const isPublic = turn?.scope === 'public';
     const logLabel = isPublic ? 'factbot public kb' : 'factbot private kb';
@@ -93,6 +93,10 @@ export function createKbLookup(sources, complete, getTurn) {
       thread,
       ...(linkedPosts.length ? {linkedPosts} : {}),
     };
+    const requestText = JSON.stringify({background, question});
+    const userContent = imageParts?.length
+      ? [{type: 'text', text: requestText}, ...imageParts]
+      : requestText;
 
     const relevant = await complete('kb-gate', {
       max_tokens: 128,
@@ -113,7 +117,7 @@ export function createKbLookup(sources, complete, getTurn) {
       },
       messages: [
         {role: 'system', content: GATE_PROMPT},
-        {role: 'user', content: JSON.stringify({background, question})},
+        {role: 'user', content: userContent},
       ],
     }, choice => {
       const parsed = parseJsonChoice(choice);
@@ -155,7 +159,7 @@ export function createKbLookup(sources, complete, getTurn) {
       messages: [
         {role: 'system', content: SELECT_PROMPT},
         {role: 'user', content: catalogMessage},
-        {role: 'user', content: JSON.stringify({background, question})},
+        {role: 'user', content: userContent},
       ],
     }, choice => {
       const parsed = parseJsonChoice(choice);

@@ -45,17 +45,22 @@ export function extractMattermostPostIds(texts, origin, team, {max = maxLinkedPo
   return ids;
 }
 
-export function factbot(password,userId,webId,generalId,offTopicId,trial) {
+export function factbot(password,userId,webId,generalId,offTopicId,trial,{origin='https://chat.rockylinux.org',wsUrl}={}) {
   const channels=new Map([[webId,'web'],[generalId,'town-square'],[offTopicId,'off-topic']]);
   if (!password || channels.size!==3 || ![userId,webId,generalId,offTopicId].every(id=>mmId.test(id)))
     throw new Error('Invalid factbot configuration');
   if (trial && (!mmId.test(trial.userId) || trial.userId===userId || typeof trial.respond!=='function'))
     throw new Error('Invalid private trial configuration');
-  const origin='https://chat.rockylinux.org';
+  if (origin!=='https://chat.rockylinux.org' && !/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(origin))
+    throw new Error('Invalid factbot origin');
+  const defaultWs=origin==='https://chat.rockylinux.org'
+    ? 'wss://ws.chat.rockylinux.org/api/v4/websocket'
+    : origin.replace(/^http/,'ws')+'/api/v4/websocket';
+  if (wsUrl!==undefined && wsUrl!==defaultWs) throw new Error('Invalid factbot websocket origin');
   const headers={};
   const api=client(origin,'/api/v4/',headers);
   const site=mmAdapter(origin,headers,{userId,channels,trial});
-  site.url='wss://ws.chat.rockylinux.org/api/v4/websocket';
+  site.url=wsUrl ?? defaultWs;
   site.login=async()=>{
     if (headers.Authorization) {
       try { await api('users/me'); return; }
@@ -77,9 +82,47 @@ export function factbot(password,userId,webId,generalId,offTopicId,trial) {
   return site;
 }
 
+function extractPostFiles(p) {
+  const metaById=new Map();
+  if (Array.isArray(p?.metadata?.files)) {
+    for (const f of p.metadata.files) {
+      if (f && mmId.test(f.id) && (!f.post_id || !p.id || f.post_id===p.id)) metaById.set(f.id,f);
+    }
+  }
+  const ordered=[];
+  const seen=new Set();
+  const add=id=>{
+    if (!mmId.test(id) || seen.has(id) || ordered.length>=12) return;
+    const meta=metaById.get(id);
+    if (meta && (meta.delete_at || (meta.post_id && p?.id && meta.post_id!==p.id))) return;
+    seen.add(id);
+    ordered.push({
+      id,
+      ...(typeof meta?.name==='string' ? {name:meta.name} : {}),
+      ...(typeof meta?.mime_type==='string' ? {mimeType:meta.mime_type} : {}),
+      ...(Number.isSafeInteger(meta?.size) && meta.size>=0 ? {size:meta.size} : {}),
+      ...(Number.isSafeInteger(meta?.width) && meta.width>0 ? {width:meta.width} : {}),
+      ...(Number.isSafeInteger(meta?.height) && meta.height>0 ? {height:meta.height} : {}),
+    });
+  };
+  if (Array.isArray(p?.file_ids)) for (const id of p.file_ids) add(id);
+  for (const id of metaById.keys()) add(id);
+  return ordered;
+}
+
+function hasPostContent(p) {
+  return Boolean((typeof p?.message==='string' && p.message.trim()) || extractPostFiles(p).length);
+}
+
 function mmAdapter(origin,headers,scope) {
   const api=client(origin,'/api/v4/',headers);
-  const parse = p=>({id:p.id,room:p.channel_id,root:p.root_id,user:p.user_id,time:p.create_at,text:p.message});
+  const parse = p=>{
+    const files=extractPostFiles(p);
+    return {
+      id:p.id,room:p.channel_id,root:p.root_id,user:p.user_id,time:p.create_at,text:p.message,
+      ...(files.length ? {files} : {}),
+    };
+  };
   const postValues = posts=>Array.isArray(posts) ? posts : Object.values(posts??{});
   const byTime = (a,b)=>a.create_at-b.create_at || a.id.localeCompare(b.id);
   let osaiTeamId;
@@ -165,7 +208,7 @@ function mmAdapter(origin,headers,scope) {
       if (!earlier(root) || root.id!==m.root || root.root_id) return null;
       const replies=Object.entries(posts)
         .filter(([id,p])=>id===p?.id && earlier(p) && p.root_id===root.id &&
-          p.create_at>=root.create_at && p.message)
+          p.create_at>=root.create_at && hasPostContent(p))
         .sort((a,b)=>a[1].create_at-b[1].create_at || a[0].localeCompare(b[0]))
         .map(([,p])=>parse(p));
       return {root:parse(root),replies};
@@ -194,7 +237,7 @@ function mmAdapter(origin,headers,scope) {
           root,
           ...Object.entries(rawMap)
             .filter(([id,p])=>id===p?.id && id!==root.id && valid(p) && p.root_id===root.id &&
-              p.create_at>=root.create_at && p.message)
+              p.create_at>=root.create_at && hasPostContent(p))
             .map(([,p])=>p),
         ].sort(byTime).map(parse);
       }
@@ -293,7 +336,7 @@ function mmAdapter(origin,headers,scope) {
           return room;
         };
         const validPost=(p,expectedId)=>p && p.id===expectedId && mmId.test(p.channel_id) &&
-          !p.delete_at && !p.type && typeof p.message==='string' && p.message.trim() &&
+          !p.delete_at && !p.type && typeof p.message==='string' && hasPostContent(p) &&
           Number.isSafeInteger(p.create_at) && p.create_at>0 &&
           (!Number.isSafeInteger(m?.time) || p.create_at<=m.time);
         const resolved=[];
@@ -326,6 +369,52 @@ function mmAdapter(origin,headers,scope) {
           });
         }
         return resolved;
+      },
+      async fileInfo(fileId, postId, {signal}={}) {
+        if (!mmId.test(fileId) || (postId && !mmId.test(postId))) return null;
+        const info=await api('files/'+fileId+'/info',undefined,{signal});
+        if (!info || info.id!==fileId || info.delete_at || (postId && info.post_id && info.post_id!==postId))
+          return null;
+        return {
+          id:fileId,
+          ...(typeof info.name==='string' ? {name:info.name} : {}),
+          ...(typeof info.mime_type==='string' ? {mimeType:info.mime_type} : {}),
+          ...(Number.isSafeInteger(info.size) && info.size>=0 ? {size:info.size} : {}),
+          ...(Number.isSafeInteger(info.width) && info.width>0 ? {width:info.width} : {}),
+          ...(Number.isSafeInteger(info.height) && info.height>0 ? {height:info.height} : {}),
+        };
+      },
+      async fetchFile(fileId, {maxBytes=5*1024*1024, signal}={}) {
+        if (!mmId.test(fileId)) throw new Error('Invalid file ID');
+        const abort=new AbortController();
+        const combined=signal
+          ? AbortSignal.any([signal,abort.signal,AbortSignal.timeout(15000)])
+          : AbortSignal.any([abort.signal,AbortSignal.timeout(15000)]);
+        const res=await fetch(origin+'/api/v4/files/'+fileId,{
+          method:'GET',
+          redirect:'error',
+          signal:combined,
+          headers:{...headers,'User-Agent':agent,'X-Requested-With':'XMLHttpRequest'},
+        });
+        if (!res.ok) throw new Error('HTTP '+res.status);
+        const declared=Number(res.headers.get('content-length'));
+        if (Number.isFinite(declared) && declared>maxBytes) {
+          abort.abort();
+          return {tooLarge:true,bytes:declared};
+        }
+        if (!res.body) return {buffer:Buffer.alloc(0)};
+        const chunks=[];
+        let total=0;
+        for await (const chunk of res.body) {
+          const buf=Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total+=buf.length;
+          if (total>maxBytes) {
+            abort.abort();
+            return {tooLarge:true,bytes:total};
+          }
+          chunks.push(buf);
+        }
+        return {buffer:Buffer.concat(chunks,total)};
       },
     } : {}),
     post(m,message) {

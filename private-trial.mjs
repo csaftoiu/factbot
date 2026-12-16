@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {formatLinkedPosts, historyFormatter, privateTurn} from './answer.mjs';
+import {prepareTurnImages, selectHistoryPosts} from './images.mjs';
 import {progressReaction, turnBudget} from './tool-mode.mjs';
 
 const mention = /^@factbot(?:[,:](?=\s|$)|(?=\s|$))\s*/i;
@@ -29,11 +30,13 @@ export function parseQuestion(text) {
 }
 
 function isControlPost(post, botId, userId) {
-  if (!post?.text) return true;
-  if (post.user === botId) return botControlMessages.has(post.text.trim());
+  const hasFiles = Boolean(post?.files?.length);
+  if (!post?.text && !hasFiles) return true;
+  if (post.user === botId) return Boolean(post.text && botControlMessages.has(post.text.trim()));
   if (post.user === userId) {
+    if (!post.text) return false;
     const parsed = parseQuestion(post.text);
-    return Boolean(parsed.reset || parsed.invalidReset || !parsed.question);
+    return Boolean(parsed.reset || parsed.invalidReset || (!parsed.question && !hasFiles));
   }
   return false;
 }
@@ -90,8 +93,10 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
         return;
       }
       if (tool) clearEyes = progressReaction(site, msg, eyesMs-(Date.now()-now), {turnId, startedAt: perfStart});
+      const hasFiles = Boolean(msg.files?.length);
+      const emptyPrompt = 'Send a question, or use "reset main" or "reset kb".';
       let reply;
-      if (!question) reply = 'Send a question, or use "reset main" or "reset kb".';
+      if (!question && !hasFiles) reply = emptyPrompt;
       else if (question.length > 6000) reply = 'Please shorten the question to 6,000 characters.';
       else {
         const turn = {turnId, mode: resetState.mode, ...(tool ? {tool: true} : {}), inThread: Boolean(msg.root)};
@@ -157,14 +162,17 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
             }
           }
 
+          const selectedChannel = selectHistoryPosts(channelPostsRaw, 40, 12000);
+          const selectedThread = threadPostsRaw.length ? selectHistoryPosts(threadPostsRaw, 199, 24000, threadRootRaw) : [];
+
           let userNames;
           if (site.usernames) {
             try {
               budget?.check();
               const userIds = [
                 site.me, msg.user,
-                ...channelPostsRaw.map(p => p.user),
-                ...threadPostsRaw.map(p => p.user),
+                ...selectedChannel.map(p => p.user),
+                ...selectedThread.map(p => p.user),
                 ...linkedRaw.flatMap(p => [p.user, p.threadRoot?.user]),
               ];
               userNames = await site.usernames(userIds, {signal: budget?.signal});
@@ -173,9 +181,31 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
             }
           }
 
-          const format = historyFormatter(site.me, msg.user, userNames);
-          const channel = format(channelPostsRaw, 40, 12000);
-          const thread = threadPostsRaw.length ? format(threadPostsRaw, 199, 24000, threadRootRaw) : [];
+          let turnImages = {
+            hasAny: false, hasUploads: false, notesForPost: undefined,
+            kbImageParts: [], buildQuestionText: q => q, options: undefined,
+          };
+          try {
+            budget?.check();
+            turnImages = await prepareTurnImages(site, {
+              channelPosts: selectedChannel,
+              threadPosts: selectedThread,
+              linkedPosts: linkedRaw,
+              msg,
+              signal: budget?.signal,
+            });
+          } catch (err) {
+            if (!budget?.signal.aborted) throw err;
+          }
+
+          if (!question && !turnImages.hasUploads && !budget?.signal.aborted) {
+            reply = emptyPrompt;
+            return;
+          }
+
+          const format = historyFormatter(site.me, msg.user, userNames, turnImages.notesForPost);
+          const channel = format.selected(selectedChannel);
+          const thread = selectedThread.length ? format.selected(selectedThread) : [];
           const linkedPosts = formatLinkedPosts(format, linkedRaw);
           const askerName = userNames?.get(msg.user);
           const asker = askerName ? '@' + askerName : undefined;
@@ -188,10 +218,12 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
           } else {
             try {
               budget?.check();
-              const selected = await lookup(question, {
+              const kbQuestion = turnImages.buildQuestionText(question);
+              const selected = await lookup(kbQuestion, {
                 thread, channel,
                 ...(linkedPosts.length ? {linkedPosts} : {}),
                 ...(asker ? {asker} : {}),
+                ...(turnImages.kbImageParts.length ? {imageParts: turnImages.kbImageParts} : {}),
                 signal: budget?.signal,
               });
               budget?.check();
@@ -208,8 +240,12 @@ export function privateResponder(generate, lookup, {toolMs, eyesMs = 5000, defau
           }
           if (!reply) {
             try {
-              const opts = (linkedPosts.length || asker)
-                ? {...(linkedPosts.length ? {linkedPosts} : {}), ...(asker ? {asker} : {})}
+              const opts = (linkedPosts.length || asker || turnImages.options)
+                ? {
+                    ...(linkedPosts.length ? {linkedPosts} : {}),
+                    ...(asker ? {asker} : {}),
+                    ...(turnImages.options ? {images: turnImages.options} : {}),
+                  }
                 : undefined;
               reply = useMain
                 ? (tool

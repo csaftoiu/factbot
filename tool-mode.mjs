@@ -1,12 +1,13 @@
 import {createConnection} from 'node:net';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {MAX_IMAGE_ROUNDS, viewImageTool} from './images.mjs';
 import {blockedSandboxIPs, sandboxHttp, SandboxHttpError} from './sandbox-http.mjs';
 
 const RUN_LIMIT = 120_000;
 const SOURCE_LIMIT = 16_384;
 const OUTPUT_LIMIT = 8_192;
 const RUNS = 6;
-const SOCKET = '/run/factbot-python.sock';
+const SOCKET = process.env.FACTBOT_PYTHON_SOCKET || '/run/factbot-python.sock';
 
 function capLogText(value, limit = SOURCE_LIMIT) {
   if (typeof value !== 'string') return {text: null, truncated: false};
@@ -188,16 +189,20 @@ export function runPython(code, budget, path = SOCKET, meta) {
   });
 }
 
-export async function toolReply({request, messages, wrapMessages, web, budget, execute = runPython, turnId = null, stats}) {
+export async function toolReply({request, messages, wrapMessages, web, budget, execute = runPython, turnId = null, stats, images}) {
   const summary = stats ?? {rounds: 0, pythonRuns: 0, httpCalls: 0, serverToolCalls: 0, timedOut: false};
   const evidence = [];
   let runs = 0;
+  let imageRounds = 0;
   let webLeft = web.max_tool_calls;
+  const maxRounds = images ? RUNS + MAX_IMAGE_ROUNDS : RUNS;
   try {
-    for (let round=0; round<=RUNS; round++) {
+    for (let round=0; round<=maxRounds; round++) {
       budget.check();
       const tools = webLeft > 0 ? [...web.tools] : [];
-      if (runs < RUNS && round < RUNS) tools.push(python);
+      if (runs < RUNS && round < maxRounds) tools.push(python);
+      const canViewImage = Boolean(images?.hasUnloaded() && imageRounds < MAX_IMAGE_ROUNDS && round < maxRounds);
+      if (canViewImage) tools.push(viewImageTool);
       const options = {...(tools.length ? {tools} : {}), ...(webLeft > 0 ? {max_tool_calls:webLeft} : {})};
       const choice = await request(messages, options, budget.signal, {phase: 'tool', round});
       summary.rounds++;
@@ -210,8 +215,27 @@ export async function toolReply({request, messages, wrapMessages, web, budget, e
       if (choice?.finish_reason !== 'tool_calls' || !calls?.length || calls.length > RUNS)
         throw new Error('Incomplete tool answer');
       messages.push({role:'assistant', content:choice.message.content ?? null, tool_calls:calls});
+      let usedImageThisRound = false;
       for (const call of calls) {
         budget.check();
+        if (call.function?.name === 'view_image' && images) {
+          if (imageRounds >= MAX_IMAGE_ROUNDS) {
+            messages.push({role:'tool', tool_call_id:call.id, content:'Image view round limit reached.'});
+            continue;
+          }
+          usedImageThisRound = true;
+          const viewRes = await images.resolveToolCall(call.function.arguments, budget.signal);
+          summary.imageViews = (summary.imageViews ?? 0) + viewRes.loadedCount;
+          if (turnId) {
+            console.log('factbot tool image', JSON.stringify({
+              turnId, round, callId: call.id ?? null, toolName: 'view_image',
+              requestedCount: viewRes.requestedCount, loadedCount: viewRes.loadedCount,
+              bytes: viewRes.addedBytes,
+            }));
+          }
+          messages.push({role:'tool', tool_call_id:call.id, content:viewRes.content});
+          continue;
+        }
         let code, parseOk = false;
         try { ({code} = JSON.parse(call.function.arguments)); parseOk = true; } catch {}
         let result = {status:'failed', output:'Invalid or unavailable Python call.'};
@@ -272,6 +296,7 @@ export async function toolReply({request, messages, wrapMessages, web, budget, e
         }
         messages.push({role:'tool', tool_call_id:call.id, content:JSON.stringify(result)});
       }
+      if (usedImageThisRound) imageRounds++;
     }
     throw new Error('Tool call limit reached');
   } catch (err) {
