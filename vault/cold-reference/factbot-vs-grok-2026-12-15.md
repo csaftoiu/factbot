@@ -2,6 +2,8 @@
 title: "Factbot vs Grok 2026-12-15"
 description: "Blind comparison results, historical v8 prompt and limits of the 100 cases"
 date: 2026-12-15
+last-used: 2026-12-16
+n-times-used: 1
 type: reference
 status: active
 human-initiated: true

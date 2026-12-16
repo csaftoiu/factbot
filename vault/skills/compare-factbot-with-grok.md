@@ -2,6 +2,8 @@
 title: "Compare Factbot with Grok"
 description: "When replaying Grok cases or judging a new Factbot prompt against Grok"
 date: 2026-12-15
+last-used: 2026-12-16
+n-times-used: 1
 type: skill
 human-initiated: true
 tags: [factbot, grok, evaluation]
