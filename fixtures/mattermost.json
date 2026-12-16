@@ -194,5 +194,185 @@
       "reply": "It's House Democrats' 10-point \"AI Bill of Rights\" framework, released Dec 16, 2026, tied to Speaker-designate Jeffries. Highlights: mandatory pre-deployment federal review of frontier models, power to pause or shut down risky systems, RSI oversight, a right to human review of consequential decisions, local veto over data centers, a ban on AI companions for minors, and \"token fees\" on AI to cut payroll taxes and fund Social Security. It endorses no specific bills — Congress votes on it as a non-binding resolution. [Full PDF](https://democraticleader.house.gov/sites/evo-subsites/democraticleader.house.gov/files/evo-media-document/final-ai-bill-of-rights-a-framework-for-the-future.pdf)",
       "notes": "Example reply (Run 1 of 5) from live dry-run replay on c50b633a (not a single truth label). Previously on 1ab9a2a, Factbot described the Mattermost post itself ('That link is a single post from @johnnywest with no replies: he asks...') and KB picked only the Mattermost platform doc. Future live replays should recognize that 'what kinda stuff is in there?' asks about the document referenced inside the linked post (House Democrats' Dec 16, 2026 'AI Bill of Rights' framework), jump straight into summarizing its pillars without describing or paraphrasing @johnnywest's chat post, and route KB selection by the policy subject rather than the Mattermost permalink."
     }
+  },
+  {
+    "case": "006",
+    "name": "threaded-framework-analysis-no-channel-conflation",
+    "team": "osai",
+    "channel": {
+      "slug": "town-square",
+      "name": "General"
+    },
+    "id": "jn5pt855wtncbroboyddaux5kh",
+    "root": "yy1w9zxhhfykpqinh611ckhsqh",
+    "author": "superpager",
+    "timestamp": "2026-12-16T21:36:23.679Z",
+    "question": "@factbot Could this framework shift costly burdens on individuals and small businesses, and cause overregulations or convoluted regulations? I need to understand more about how it might fail to protect our rights to create, use, and distribute opensource AI",
+    "channelHistory": [
+      {
+        "id": "oshq9hmeeiffxbbjmpj9j8jnee",
+        "author": "johnnywest",
+        "timestamp": "2026-12-16T20:04:36.953Z",
+        "text": "Any one read Hakeem jeffries new \"AI bill of rights\"??? its an abomination and makes ai subject to regulatory tyranny "
+      },
+      {
+        "id": "oqemmmwzm3f6ibzaj5sa3grxeh",
+        "author": "v7x",
+        "timestamp": "2026-12-16T20:32:36.118Z",
+        "text": "Can we make a \"news\" channel?"
+      },
+      {
+        "id": "gt3cncq7yidi7b7jmogh8xgxko",
+        "author": "v7x",
+        "timestamp": "2026-12-16T20:33:37.597Z",
+        "text": "Thought it might be a good idea after seeing this: https://x.com/yin_sah/status/2133278874935169523"
+      },
+      {
+        "id": "sgij1ar8qt8ztbxasb5qmp8yxw",
+        "author": "radsci",
+        "timestamp": "2026-12-16T20:34:18.260Z",
+        "text": "Spotted in the wild.  Slopcore that explains how LLMs work to the uninitiated, and goes right to the heart of why open weights matter.  Good for general non-tech audiences. \n\nhttps://x.com/tycenjm/status/2132912618709066107/video/1?a=7QcEx1FXIYMVIKBFUJw&s=46"
+      },
+      {
+        "id": "6em1zzt7wpnppmiwo79zrpu81y",
+        "author": "arceris",
+        "timestamp": "2026-12-16T20:39:16.405Z",
+        "text": "I'm not sure what to do with Cotton here... https://x.com/sentomcotton/status/2133272594606666021\n\nHe did receive $56k from Anthropic, so it's probably a misdirection."
+      },
+      {
+        "id": "tuerershstryurh8b7j4zzme6r",
+        "author": "claudiu-s",
+        "timestamp": "2026-12-16T20:48:01.074Z",
+        "text": "@factbot https://chat.rockylinux.org/osai/pl/oshq9hmeeiffxbbjmpj9j8jnee what kinda stuff is in therE?"
+      },
+      {
+        "id": "7iqsrkpz83g73kd4obwp6yfonc",
+        "author": "factbot",
+        "timestamp": "2026-12-16T20:48:09.828Z",
+        "text": "That link is a single post from @johnnywest with no replies: he asks whether anyone has read Hakeem Jeffries' new \"AI bill of rights,\" calling it an abomination that makes AI subject to \"regulatory tyranny.\"\n\nThe document is real: House Democrats [released it Dec 16](https://jeffries.house.gov/2026/12/16/speaker-designate-jeffries-house-democratic-commission-on-ai-and-the-innovation-economy-release-ai-bill-of-rights/) as a 10-point framework, not yet bills, with pre-deployment review of frontier models among the pillars."
+      },
+      {
+        "id": "ign954b5r7febnr7y3fb3pja8h",
+        "author": "claudiu-s",
+        "timestamp": "2026-12-16T20:48:32.158Z",
+        "text": "@factbot yeah what sort of stuff is in the 'ai bill of rights' ?"
+      },
+      {
+        "id": "oeiaa7fhfpdidry87548po3h1w",
+        "author": "claudiu-s",
+        "timestamp": "2026-12-16T20:49:19.872Z",
+        "text": "lower payroll taxes? lol "
+      }
+    ],
+    "thread": [
+      {
+        "id": "yy1w9zxhhfykpqinh611ckhsqh",
+        "author": "factbot",
+        "timestamp": "2026-12-16T20:48:42.536Z",
+        "text": "Ten \"rights\" in a five-page [framework](https://democraticleader.house.gov/sites/evo-subsites/democraticleader.house.gov/files/evo-media-document/final-ai-bill-of-rights-a-framework-for-the-future.pdf) with no bill text yet; the House plans to vote on it as a resolution in January. It calls for mandatory pre-deployment review and kill switches for frontier models, a human decision-maker for consequential choices on jobs, housing, credit and health, a community veto on data centers, WPA-style job programs, a ban on AI companions for minors, anti-deepfake and anti-scraping rules, and lower payroll taxes."
+      }
+    ],
+    "linkedPosts": [],
+    "reference": {
+      "commit": "108f7feba20935ff35073e21a84de5fdc2e2cfaf",
+      "reply": "Yes, plausibly. The text never mentions open source or open weights, sets no size threshold, and offers no safe harbor. Pre-deployment review is limited to \"frontier models,\" but privacy-by-design, bias testing, agent disclosure and child guardrails are unqualified duties on anyone who \"develop[s] and deploy[s]\" AI — and \"deploy\" is undefined, so it could reach publishing weights. It also preserves state rules, inviting a 50-law patchwork. It's principles only, no bill text: burden is undecided yet.",
+      "notes": "Example reply (Run 1 of 3, with uploaded image r4idpmsdb3bwfqysw3n9jn5mkc from live Mattermost) from dry-run replay of the broad anti-conflation and thread-isolation fix (not a single truth label). Previously on c5c671f, Factbot blended unrelated channel chatter (6em1zzt7 linking Sen. Cotton's bill) with KB docs and falsely ended with \"A companion bill, H.R. 10152, expressly protects open models; this doesn't.\" Future live replays should analyze the AI Bill of Rights framework on its own terms (non-binding principles, no bill text, no open-source/open-weights mention or thresholds, undefined \"deploy\" risk) without conflating unrelated bills or channel posts."
+    }
+  },
+  {
+    "case": "007",
+    "name": "follow-up-transparent-self-correction-and-scope",
+    "team": "osai",
+    "channel": {
+      "slug": "town-square",
+      "name": "General"
+    },
+    "id": "m43hoqyx63frdekc3u9bfz8ydc",
+    "root": "yy1w9zxhhfykpqinh611ckhsqh",
+    "author": "superpager",
+    "timestamp": "2026-12-16T21:43:56.555Z",
+    "question": "@factbot can you link to that companion bill's details on osaidefense.org ?",
+    "channelHistory": [
+      {
+        "id": "oshq9hmeeiffxbbjmpj9j8jnee",
+        "author": "johnnywest",
+        "timestamp": "2026-12-16T20:04:36.953Z",
+        "text": "Any one read Hakeem jeffries new \"AI bill of rights\"??? its an abomination and makes ai subject to regulatory tyranny "
+      },
+      {
+        "id": "oqemmmwzm3f6ibzaj5sa3grxeh",
+        "author": "v7x",
+        "timestamp": "2026-12-16T20:32:36.118Z",
+        "text": "Can we make a \"news\" channel?"
+      },
+      {
+        "id": "gt3cncq7yidi7b7jmogh8xgxko",
+        "author": "v7x",
+        "timestamp": "2026-12-16T20:33:37.597Z",
+        "text": "Thought it might be a good idea after seeing this: https://x.com/yin_sah/status/2133278874935169523"
+      },
+      {
+        "id": "sgij1ar8qt8ztbxasb5qmp8yxw",
+        "author": "radsci",
+        "timestamp": "2026-12-16T20:34:18.260Z",
+        "text": "Spotted in the wild.  Slopcore that explains how LLMs work to the uninitiated, and goes right to the heart of why open weights matter.  Good for general non-tech audiences. \n\nhttps://x.com/tycenjm/status/2132912618709066107/video/1?a=7QcEx1FXIYMVIKBFUJw&s=46"
+      },
+      {
+        "id": "6em1zzt7wpnppmiwo79zrpu81y",
+        "author": "arceris",
+        "timestamp": "2026-12-16T20:39:16.405Z",
+        "text": "I'm not sure what to do with Cotton here... https://x.com/sentomcotton/status/2133272594606666021\n\nHe did receive $56k from Anthropic, so it's probably a misdirection."
+      },
+      {
+        "id": "tuerershstryurh8b7j4zzme6r",
+        "author": "claudiu-s",
+        "timestamp": "2026-12-16T20:48:01.074Z",
+        "text": "@factbot https://chat.rockylinux.org/osai/pl/oshq9hmeeiffxbbjmpj9j8jnee what kinda stuff is in therE?"
+      },
+      {
+        "id": "7iqsrkpz83g73kd4obwp6yfonc",
+        "author": "factbot",
+        "timestamp": "2026-12-16T20:48:09.828Z",
+        "text": "That link is a single post from @johnnywest with no replies: he asks whether anyone has read Hakeem Jeffries' new \"AI bill of rights,\" calling it an abomination that makes AI subject to \"regulatory tyranny.\"\n\nThe document is real: House Democrats [released it Dec 16](https://jeffries.house.gov/2026/12/16/speaker-designate-jeffries-house-democratic-commission-on-ai-and-the-innovation-economy-release-ai-bill-of-rights/) as a 10-point framework, not yet bills, with pre-deployment review of frontier models among the pillars."
+      },
+      {
+        "id": "ign954b5r7febnr7y3fb3pja8h",
+        "author": "claudiu-s",
+        "timestamp": "2026-12-16T20:48:32.158Z",
+        "text": "@factbot yeah what sort of stuff is in the 'ai bill of rights' ?"
+      },
+      {
+        "id": "oeiaa7fhfpdidry87548po3h1w",
+        "author": "claudiu-s",
+        "timestamp": "2026-12-16T20:49:19.872Z",
+        "text": "lower payroll taxes? lol "
+      }
+    ],
+    "thread": [
+      {
+        "id": "yy1w9zxhhfykpqinh611ckhsqh",
+        "author": "factbot",
+        "timestamp": "2026-12-16T20:48:42.536Z",
+        "text": "Ten \"rights\" in a five-page [framework](https://democraticleader.house.gov/sites/evo-subsites/democraticleader.house.gov/files/evo-media-document/final-ai-bill-of-rights-a-framework-for-the-future.pdf) with no bill text yet; the House plans to vote on it as a resolution in January. It calls for mandatory pre-deployment review and kill switches for frontier models, a human decision-maker for consequential choices on jobs, housing, credit and health, a community veto on data centers, WPA-style job programs, a ban on AI companions for minors, anti-deepfake and anti-scraping rules, and lower payroll taxes."
+      },
+      {
+        "id": "jn5pt855wtncbroboyddaux5kh",
+        "author": "superpager",
+        "timestamp": "2026-12-16T21:36:23.679Z",
+        "text": "@factbot Could this framework shift costly burdens on individuals and small businesses, and cause overregulations or convoluted regulations? I need to understand more about how it might fail to protect our rights to create, use, and distribute opensource AI"
+      },
+      {
+        "id": "r5ziijuf13ba3bji3hfr1gbuzo",
+        "author": "factbot",
+        "timestamp": "2026-12-16T21:36:46.952Z",
+        "text": "Yes, both risks are real, but it's a principles document with no bill text, so specifics are unsettled. The framework never mentions open source or open weights, so follow-on bills could treat \"deploy\" as including publication. Pre-deployment review and \"pause or shut down\" duties fit lab APIs, not downloadable weights; but token fees on \"AI systems\" plus notice and human-review duties could land on small hosts and solo devs. No thresholds or safe harbor stated. A companion bill, H.R. 10152, expressly protects open models; this doesn't."
+      }
+    ],
+    "linkedPosts": [],
+    "reference": {
+      "commit": "108f7feba20935ff35073e21a84de5fdc2e2cfaf",
+      "reply": "One correction first: H.R. 10152 isn't a companion bill to the framework—it was introduced Aug 27, 2026, months earlier, and nothing ties the two. Details: [H.R. 10152 tracker page](https://osaidefense.org/policy-tracker/us-119-hr-10152/). Its \"protection\" is narrow: Section 4 only says that Act doesn't authorize Commerce to ban or restrict an open model—it doesn't shield open models from other bills or agencies.",
+      "notes": "Example reply (Run 1 of 5) from live dry-run replay of the transparent self-correction and exact-scope fix (not a single truth label). Snapshotted pre-correction (before d9yijtzox38k3c9cj597aa3ruc), with Factbot's erroneous prior reply r5ziijuf in thread. Previously on c5c671f, Factbot supplied the osaidefense.org link to H.R. 10152 without correcting its own false \"companion bill\" claim or overstated scope. Future live replays must openly own and correct the earlier \"companion bill\" error up front, state the narrow scope of Section 4 (rule of construction that the Act does not authorize Commerce to ban/restrict open models, not a general shield), and provide the verified osaidefense.org H.R. 10152 URL."
+    }
   }
 ]
