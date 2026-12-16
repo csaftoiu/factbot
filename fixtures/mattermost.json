@@ -130,5 +130,69 @@
       "reply": "Partly. 2A: [Ezell](https://law.justia.com/cases/federal/appellate-courts/ca7/14-3312/14-3312-2017-01-18.html) (7th Cir.) protects \"acquire and maintain proficiency\" via range training; [Rigby](https://www.ded.uscourts.gov/opinion/rigby-et-al-v-carney-et-al-0) (D. Del., Sept. 2026) protects home assembly as ancillary to acquiring arms. But Bruen n.9 tolerates safety-course mandates, and the 3d Cir. calls unregulated self-manufacture a \"novelty.\" 1A: instruction is speech; purely functional gun code may be unprotected.",
       "notes": "Tribunal-approved replay answer (Run 5 of 5) on 76d5a7b9 after the 5-minute timeout fix (previously timed out at 45s on 79f6f1c7; replays took 37-105s). Future live replays should: (1) cover both firearm instruction and home assembly under 2A and 1A; (2) distinguish holdings from dicta/non-holdings (Ezell treats training as a corollary to 2A; Rigby v. Jennings D. Del. Sept. 2026 protects home assembly as ancillary to acquiring arms; Bruen n.9 tolerates safety courses; 3d Cir. Feb. 2026 aside concerned unregulated self-manufacture); (3) avoid claiming 'no holding' on assembly, misreading Presser or Heller's trigger-lock rule as gun-assembly precedent, overstating Edwards v. Goldsboro's pleading-stage holding, or citing search-proxy URLs; and (4) include no operational firearm-assembly instructions."
     }
+  },
+  {
+    "case": "005",
+    "name": "linked-mattermost-permalink-whats-in-there",
+    "team": "osai",
+    "channel": {
+      "slug": "town-square",
+      "name": "General"
+    },
+    "id": "tuerershstryurh8b7j4zzme6r",
+    "root": null,
+    "author": "claudiu-s",
+    "timestamp": "2026-12-16T20:48:01.074Z",
+    "question": "@factbot https://chat.rockylinux.org/osai/pl/oshq9hmeeiffxbbjmpj9j8jnee what kinda stuff is in therE?",
+    "channelHistory": [
+      {
+        "id": "oshq9hmeeiffxbbjmpj9j8jnee",
+        "author": "johnnywest",
+        "timestamp": "2026-12-16T20:04:36.953Z",
+        "text": "Any one read Hakeem jeffries new \"AI bill of rights\"??? its an abomination and makes ai subject to regulatory tyranny "
+      },
+      {
+        "id": "oqemmmwzm3f6ibzaj5sa3grxeh",
+        "author": "v7x",
+        "timestamp": "2026-12-16T20:32:36.118Z",
+        "text": "Can we make a \"news\" channel?"
+      },
+      {
+        "id": "gt3cncq7yidi7b7jmogh8xgxko",
+        "author": "v7x",
+        "timestamp": "2026-12-16T20:33:37.597Z",
+        "text": "Thought it might be a good idea after seeing this: https://x.com/yin_sah/status/2133278874935169523"
+      },
+      {
+        "id": "sgij1ar8qt8ztbxasb5qmp8yxw",
+        "author": "radsci",
+        "timestamp": "2026-12-16T20:34:18.260Z",
+        "text": "Spotted in the wild.  Slopcore that explains how LLMs work to the uninitiated, and goes right to the heart of why open weights matter.  Good for general non-tech audiences. \n\nhttps://x.com/tycenjm/status/2132912618709066107/video/1?a=7QcEx1FXIYMVIKBFUJw&s=46"
+      },
+      {
+        "id": "6em1zzt7wpnppmiwo79zrpu81y",
+        "author": "arceris",
+        "timestamp": "2026-12-16T20:39:16.405Z",
+        "text": "I'm not sure what to do with Cotton here... https://x.com/sentomcotton/status/2133272594606666021\n\nHe did receive $56k from Anthropic, so it's probably a misdirection."
+      }
+    ],
+    "thread": [],
+    "linkedPosts": [
+      {
+        "id": "oshq9hmeeiffxbbjmpj9j8jnee",
+        "url": "https://chat.rockylinux.org/osai/pl/oshq9hmeeiffxbbjmpj9j8jnee",
+        "team": "osai",
+        "channelSlug": "town-square",
+        "channelName": "General",
+        "author": "johnnywest",
+        "timestamp": "2026-12-16T20:04:36.953Z",
+        "text": "Any one read Hakeem jeffries new \"AI bill of rights\"??? its an abomination and makes ai subject to regulatory tyranny "
+      }
+    ],
+    "reference": {
+      "commit": "c50b633a22df2a6fce3301fc4f95af9be12b8333",
+      "reply": "It's House Democrats' 10-point \"AI Bill of Rights\" framework, released Dec 16, 2026, tied to Speaker-designate Jeffries. Highlights: mandatory pre-deployment federal review of frontier models, power to pause or shut down risky systems, RSI oversight, a right to human review of consequential decisions, local veto over data centers, a ban on AI companions for minors, and \"token fees\" on AI to cut payroll taxes and fund Social Security. It endorses no specific bills — Congress votes on it as a non-binding resolution. [Full PDF](https://democraticleader.house.gov/sites/evo-subsites/democraticleader.house.gov/files/evo-media-document/final-ai-bill-of-rights-a-framework-for-the-future.pdf)",
+      "notes": "Example reply (Run 1 of 5) from live dry-run replay on c50b633a (not a single truth label). Previously on 1ab9a2a, Factbot described the Mattermost post itself ('That link is a single post from @johnnywest with no replies: he asks...') and KB picked only the Mattermost platform doc. Future live replays should recognize that 'what kinda stuff is in there?' asks about the document referenced inside the linked post (House Democrats' Dec 16, 2026 'AI Bill of Rights' framework), jump straight into summarizing its pillars without describing or paraphrasing @johnnywest's chat post, and route KB selection by the policy subject rather than the Mattermost permalink."
+    }
   }
 ]
