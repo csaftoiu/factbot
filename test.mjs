@@ -334,6 +334,57 @@ test('factbot auto-joins and serves all public OSAI channels with separate histo
     ['DELETE',`users/${id}/posts/${target.id}/reactions/clock3`,undefined],
     ['DELETE',`users/${id}/posts/${target.id}/reactions/eyes`,undefined],
   ]);
+  site.close();
+});
+
+test('factbot keeps Mattermost presence online via heartbeat, status_change recovery, and cleans up on close',async t=>{
+  const id='u'.repeat(26), other='o'.repeat(26);
+  assert.throws(()=>factbot('fixture',id,undefined,{presenceIntervalMs:-1}),/configuration/);
+  const site=factbot('fixture',id,undefined,{joinDelayMs:0,presenceIntervalMs:25});
+  const sent=[];
+  const warnings=[];
+  t.mock.method(console,'warn',(...args)=>warnings.push(args));
+  t.mock.method(globalThis,'fetch',async url=>{
+    const path=url.slice('https://chat.rockylinux.org/api/v4/'.length);
+    if (path==='users/login') return Response.json({id},{headers:{Token:'tok'}});
+    if (path==='users/me') return Response.json({id,username:'factbot',roles:'system_user'});
+    if (path==='teams/name/osai') return Response.json({id:'team',name:'osai',delete_at:0});
+    if (path==='users/'+id+'/teams/team/channels') return Response.json([]);
+    if (path==='teams/team/channels?per_page=200&page=0') return Response.json([]);
+    throw new Error('unexpected '+path);
+  });
+  const send=msg=>sent.push(msg);
+  await site.login();
+  site.open(send);
+  await site.event({seq_reply:1,status:'OK'},send,()=>{},()=>{});
+  // Immediate auth challenge + initial online status.
+  assert.deepEqual(sent.slice(0,2),[
+    {seq:1,action:'authentication_challenge',data:{token:'tok'}},
+    {seq:2,action:'user_update_active_status',data:{user_is_active:true,manual:true}},
+  ]);
+  // Wait for at least one periodic heartbeat.
+  await new Promise(resolve=>setTimeout(resolve,70));
+  const afterBeat=sent.length;
+  assert.ok(afterBeat>=3,'expected periodic online heartbeat');
+  assert.deepEqual(sent[2],{seq:3,action:'user_update_active_status',data:{user_is_active:true,manual:true}});
+  // Ignore other users and online status_change; recover immediately on non-online for self (with cooldown).
+  await site.event({event:'status_change',data:{user_id:other,status:'away'}},send,()=>{},()=>{});
+  await site.event({event:'status_change',data:{user_id:id,status:'online'}},send,()=>{},()=>{});
+  const beforeAway=sent.length;
+  await site.event({event:'status_change',data:{user_id:id,status:'away'}},send,()=>{},()=>{});
+  assert.equal(sent.length,beforeAway+1);
+  assert.equal(sent.at(-1).action,'user_update_active_status');
+  await site.event({event:'status_change',data:{user_id:id,status:'dnd'}},send,()=>{},()=>{});
+  assert.equal(sent.length,beforeAway+1,'cooldown prevents tight status_change loop');
+  // Non-401 presence failure warns; 401 throws so main.mjs reconnects and re-authenticates.
+  await site.event({seq_reply:2,status:'FAIL',error:{status_code:503}},send,()=>{},()=>{});
+  assert.equal(warnings.length,1);
+  await assert.rejects(site.event({seq_reply:2,status:'FAIL',error:{status_code:401}},send,()=>{},()=>{}),/HTTP 401/);
+  // Closing stops periodic heartbeats cleanly.
+  site.close();
+  const afterClose=sent.length;
+  await new Promise(resolve=>setTimeout(resolve,70));
+  assert.equal(sent.length,afterClose);
 });
 
 const fakeSite=events=>({

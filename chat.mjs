@@ -45,8 +45,9 @@ export function extractMattermostPostIds(texts, origin, team, {max = maxLinkedPo
   return ids;
 }
 
-export function factbot(password,userId,trial,{origin='https://chat.rockylinux.org',wsUrl,joinDelayMs=250}={}) {
-  if (!password || !mmId.test(userId) || !Number.isFinite(joinDelayMs) || joinDelayMs<0)
+export function factbot(password,userId,trial,{origin='https://chat.rockylinux.org',wsUrl,joinDelayMs=250,presenceIntervalMs=60000}={}) {
+  if (!password || !mmId.test(userId) || !Number.isFinite(joinDelayMs) || joinDelayMs<0 ||
+      !Number.isFinite(presenceIntervalMs) || presenceIntervalMs<0)
     throw new Error('Invalid factbot configuration');
   if (trial && (!mmId.test(trial.userId) || trial.userId===userId || typeof trial.respond!=='function'))
     throw new Error('Invalid private trial configuration');
@@ -58,7 +59,7 @@ export function factbot(password,userId,trial,{origin='https://chat.rockylinux.o
   if (wsUrl!==undefined && wsUrl!==defaultWs) throw new Error('Invalid factbot websocket origin');
   const headers={};
   const api=client(origin,'/api/v4/',headers);
-  const site=mmAdapter(origin,headers,{userId,trial,joinDelayMs});
+  const site=mmAdapter(origin,headers,{userId,trial,joinDelayMs,presenceIntervalMs});
   site.url=wsUrl ?? defaultWs;
   site.login=async()=>{
     if (headers.Authorization) {
@@ -126,6 +127,35 @@ function mmAdapter(origin,headers,scope) {
   const byTime = (a,b)=>a.create_at-b.create_at || a.id.localeCompare(b.id);
   let osaiTeamId;
   let syncing=false;
+  let seq=1;
+  let connId=0;
+  let presenceTimer;
+  let lastStatusRecoveryAt=0;
+  const recoveryCooldownMs=scope ? Math.min(scope.presenceIntervalMs || 10000, 10000) : 0;
+  const stopPresence=()=>{
+    if (presenceTimer) { clearInterval(presenceTimer); presenceTimer=undefined; }
+  };
+  const sendOnline=(send, expectedConn)=>{
+    if (!scope || connId!==expectedConn || site.me!==scope.userId) return false;
+    try {
+      send({seq:++seq,action:'user_update_active_status',data:{user_is_active:true,manual:true}});
+      return true;
+    } catch {
+      stopPresence();
+      return false;
+    }
+  };
+  const startPresence=(send, expectedConn)=>{
+    stopPresence();
+    if (!scope) return;
+    sendOnline(send, expectedConn);
+    if (scope.presenceIntervalMs>0) {
+      presenceTimer=setInterval(()=>{
+        if (!sendOnline(send, expectedConn)) stopPresence();
+      }, scope.presenceIntervalMs);
+      presenceTimer.unref?.();
+    }
+  };
   const sleep=ms=>ms>0 ? new Promise(resolve=>setTimeout(resolve,ms)) : Promise.resolve();
   const userCache=new Map();
   const rememberUser=u=>{
@@ -185,26 +215,60 @@ function mmAdapter(origin,headers,scope) {
   }
   const site={
     name:'mattermost', url:origin.replace(/^http/,'ws')+'/api/v4/websocket',
-    open(send) { this.me=undefined; send({seq:1,action:'authentication_challenge',data:{token:headers.Authorization.slice(7)}}); },
+    open(send) {
+      connId++;
+      seq=1;
+      stopPresence();
+      this.me=undefined;
+      send({seq:1,action:'authentication_challenge',data:{token:headers.Authorization.slice(7)}});
+    },
+    close() {
+      connId++;
+      stopPresence();
+      this.me=undefined;
+    },
     async event(e,send,onPost,ready) {
       if (e.seq_reply===1) {
         if (e.status!=='OK') throw new Error('login');
+        const activeConn=connId;
         const user = await api('users/me');
+        if (connId!==activeConn) return;
         if (user.delete_at || user.roles!=='system_user') throw new Error('identity');
         let myChannels;
         if (scope) {
           if (user.username!=='factbot' || user.id!==scope.userId || user.is_bot) throw new Error('identity');
           rememberUser(user);
           const team=await api('teams/name/osai');
+          if (connId!==activeConn) return;
           if (!team || typeof team.id!=='string' || !team.id || team.delete_at ||
               (team.name!==undefined && team.name!=='osai')) throw new Error('team');
           osaiTeamId=team.id;
           myChannels=await api('users/'+user.id+'/teams/'+team.id+'/channels');
+          if (connId!==activeConn) return;
           if (!Array.isArray(myChannels)) throw new Error('channel');
         } else if (user.username!=='osaidbot' || !user.is_bot) throw new Error('identity');
         this.me=user.id;
         ready();
-        if (scope) await syncPublicChannels(user.id,osaiTeamId,myChannels);
+        if (scope) {
+          startPresence(send, activeConn);
+          await syncPublicChannels(user.id,osaiTeamId,myChannels);
+        }
+        return;
+      }
+      if (scope && Number.isInteger(e.seq_reply) && e.seq_reply>1 && e.status && e.status!=='OK') {
+        const code=e.error?.status_code;
+        if (code===401) throw new Error('HTTP 401');
+        console.warn('factbot presence failed',JSON.stringify({status:e.status,code:code??null}));
+        return;
+      }
+      if (scope && this.me && e.event==='status_change' && e.data?.user_id===this.me &&
+          typeof e.data?.status==='string' && e.data.status!=='online') {
+        const now=Date.now();
+        if (now-lastStatusRecoveryAt>=recoveryCooldownMs) {
+          lastStatusRecoveryAt=now;
+          sendOnline(send, connId);
+        }
+        return;
       }
       if (scope && this.me && (e.event==='channel_created' || e.event==='channel_converted')) {
         const channelId=e.data?.channel_id;

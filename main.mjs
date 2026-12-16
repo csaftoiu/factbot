@@ -66,6 +66,7 @@ async function connect(site) {
   socket.onerror=()=>socket.close();
   socket.onclose=()=>{
     clearTimeout(timer);
+    site.close?.();
     console.warn(site.name,'disconnected');
     reconnect(site);
   };
