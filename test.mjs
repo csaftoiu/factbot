@@ -1005,3 +1005,53 @@ test('factbot resolves public OSAI permalinks safely into KB and answer context 
   assert.equal(dmAnsBg.linkedPosts[0].url,`https://chat.rockylinux.org/osai/pl/${pubPost}`);
   assert.equal(dmAnsBg.linkedPosts[0].speaker,'@esr');
 });
+
+test('threaded turns mark replyScope as thread, order thread before channel in KB and answer packets, and carry broad self-correction rules',async t=>{
+  const dir=mkdtempSync(tmpdir()+'/factbot-scope-');
+  t.after(()=>rmSync(dir,{recursive:true}));
+  writeFileSync(dir+'/openrouter','fixture');
+  t.mock.property(process,'env',{...process.env,CREDENTIALS_DIRECTORY:dir,AGENT_ROUTER_HOME:'https://router.invalid'});
+  t.mock.method(console,'log',()=>{});
+  const captured=[];
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    if (url==='https://router.invalid/used') return Response.json({});
+    const body=JSON.parse(opts.body);
+    captured.push(body);
+    if (body.response_format?.json_schema?.name==='kb_relevance')
+      return Response.json({choices:[{finish_reason:'stop',message:{content:'{"relevant":true}'}}]});
+    if (body.response_format?.json_schema?.name==='selected_sources')
+      return Response.json({choices:[{finish_reason:'stop',message:{content:'{"ids":[1]}'}}]});
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'Ok.'}}]});
+  });
+  const corpus=[{url:'https://osaidefense.org/',title:'Home',catalog:'Home',excerpt:'Home',body:'Home body'}];
+  const lookup=createKbLookup(corpus,factbotComplete,()=>privateTurn.getStore());
+  const chan=[{speaker:'@alice',time:'2026-12-16T20:00:00.000Z',text:'Unrelated channel topic'}];
+  const thr=[{speaker:'@factbot',time:'2026-12-16T20:05:00.000Z',text:'Prior thread claim'}];
+
+  // Top-level channel turn: replyScope is "channel", channel before thread
+  await answer('top-level?',[],chan,'factbot');
+  const chPacket=JSON.parse(captured.at(-1).messages[1].content);
+  assert.equal(chPacket.replyScope,'channel');
+  assert.deepEqual(Object.keys(chPacket.background),['channel','thread']);
+
+  // Threaded turn (KB + answer): replyScope is "thread", thread before channel
+  captured.length=0;
+  const selected=await lookup('follow-up?',{thread:thr,channel:chan,asker:'@bob'});
+  await answer('follow-up?',thr,chan,'factbot',selected,undefined,{asker:'@bob'});
+  const [gateReq,selReq,ansReq]=captured;
+  assert.deepEqual(Object.keys(JSON.parse(gateReq.messages[1].content).background),['asker','thread','channel']);
+  assert.deepEqual(Object.keys(JSON.parse(selReq.messages[2].content).background),['asker','thread','channel']);
+  const thPacket=JSON.parse(ansReq.messages[1].content);
+  assert.equal(thPacket.replyScope,'thread');
+  assert.deepEqual(Object.keys(thPacket.background),['asker','thread','channel']);
+
+  // Broad rules present in system prompts (no legislative-only hardcoding)
+  const prompt=ansReq.messages[0].content;
+  assert.match(prompt,/Never assume two items, documents, proposals, claims, or events are connected/);
+  assert.match(prompt,/State the exact scope of any clause, exemption, caveat, or rule/);
+  assert.match(prompt,/Treat your own earlier @factbot replies in background as fallible claims/);
+  assert.match(prompt,/openly own and correct the mistake first/);
+  assert.match(prompt,/replyScope is "thread".*separate channel chatter/);
+  assert.match(gateReq.messages[0].content,/background\.thread is non-empty/);
+  assert.match(selReq.messages[0].content,/background\.thread is non-empty/);
+});

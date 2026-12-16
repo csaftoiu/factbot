@@ -329,13 +329,14 @@ export async function answer(question, thread, channel, handle='osaidbot', sourc
   const packet=fact
     ? {max_tokens:8192,reasoning:{enabled:true,exclude:true},...(context.length?noCompression:{})}
     : {max_tokens:512};
-  const bg={...(asker?{asker}:{}),channel,thread,...(linked.length?{linkedPosts:linked}:{})};
+  const inThread=thread.length>0;
+  const bg={...(asker?{asker}:{}),...(inThread?{thread,channel}:{channel,thread}),...(linked.length?{linkedPosts:linked}:{})};
   const allowedMentions=fact ? contextMentions(bg) : undefined;
   const userContent=fact && images?.buildUserContent ? images.buildUserContent(question) : question;
   const textQuestion=fact && images?.buildQuestionText ? images.buildQuestionText(question) : question;
   const factbotMessages=(system, evidence, finalUser=userContent)=>[
     {role:'system',content:system},
-    {role:'user',content:JSON.stringify({date,background:bg,
+    {role:'user',content:JSON.stringify({date,replyScope:inThread?'thread':'channel',background:bg,
       ...(context.length?{internalReferencePages:context}:{}),
       ...(evidence===undefined?{}:{completedPythonRuns:evidence})})},
     {role:'user',content:finalUser},
