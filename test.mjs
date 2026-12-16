@@ -347,7 +347,7 @@ test('public Factbot recovers once, bills each attempt and posts only the comple
     assert.equal(requests[0].max_tokens,8192);
     const [system,background,current]=requests[0].messages;
     assert.deepEqual(requests[0].messages.map(message=>message.role),['system','user','user']);
-    assert.match(system.content,/only thanks.*social remark/);
+    assert.match(system.content,/only thanks.*dry\/deadpan joke/);
     assert.doesNotMatch(system.content,/Answer the question field|Your reply is a news alert|WebAuthn/);
     assert.deepEqual(JSON.parse(background.content).background,{
       channel:[],thread:[

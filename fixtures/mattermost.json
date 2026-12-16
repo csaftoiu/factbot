@@ -38,5 +38,40 @@
       "reply": "That's @esr's post linking the Open Intelligence Foundation's [open letter and petition to Congress](https://openintelligence.foundation/protect-open-models/), which he says he signed. It urges rejecting the [TRACE Act (H.R. 11301)](https://www.congress.gov/bill/119th-congress/house-bill/11301), introduced Dec 9 by Gottheimer and Moolenaar, which would make US platforms collect downloaders' name, country, verified email and phone — and uploaders' government ID — for foreign-origin models.",
       "notes": "Historical answer from a live dry run on 744c116 (not a truth label). Future live replays should resolve the linked Mattermost post and explain what the linked petition actually is (the Open Intelligence Foundation's Protect Open Models petition against H.R. 11301 TRACE Act that @esr says he signed), rather than saying the permalink is login-gated or merely describing it as a chat post."
     }
+  },
+  {
+    "case": "002",
+    "name": "dry-humor-ban-english-follow-up",
+    "team": "osai",
+    "channel": {
+      "slug": "off-topic",
+      "name": "Off-Topic"
+    },
+    "id": "9czj5rdy3tbq9cubyi9ntqizjy",
+    "root": null,
+    "author": "claudiu-s",
+    "timestamp": "2026-12-16T05:20:20.512Z",
+    "question": "@factbot I don't get it, that's a good point, we should  ban English then",
+    "channelHistory": [
+      {
+        "id": "zej91q33j3d3dexn6wx587hzjh",
+        "author": "claudiu-s",
+        "timestamp": "2026-12-16T05:19:00.388Z",
+        "text": "@factbot can u explain the joke https://chat.rockylinux.org/osai/pl/f5ak97djhirgi8zedu9rx83qoe"
+      },
+      {
+        "id": "imjnh4tixprbie58j13kohf9ue",
+        "author": "factbot",
+        "timestamp": "2026-12-16T05:19:11.676Z",
+        "text": "It's an AI-generated Bernie Sanders meme (by @SingularityMeme) mocking his Dec 10 post blaming \"AI\" for a wave of attacks on US unemployment systems and calling to pause advanced AI and ban superintelligence. The punchline: if \"the attackers used X to coordinate\" justifies banning X, then since they used English, we should freeze English classes and ban dictionaries. It's a reductio: the medium isn't the culprit — the same wit applies to open-source AI."
+      }
+    ],
+    "thread": [],
+    "linkedPosts": [],
+    "reference": {
+      "commit": "7a3a5cef444fe19c8d11934d794d75493af5ed0b",
+      "reply": "Bold. Motion carries unanimously — provided we table the paperwork in Latin.",
+      "notes": "Example reply from a live dry run of the dry-humor prompt update (not a single truth label). Future live replays should recognize the deadpan irony and play along in one short witty line without explaining the joke, adding a serious disclaimer, or recapping."
+    }
   }
 ]
